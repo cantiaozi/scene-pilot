@@ -83,10 +83,11 @@ async function main(): Promise<void> {
   });
 
   bridge.setChatHandler(
-    async (chatArgs): Promise<ChatReply> =>
+    async (chatArgs, sessionId): Promise<ChatReply> =>
       agent.run({
         text: chatArgs.text,
         mode: chatArgs.mode ?? 'mock',
+        sessionId,
         ...(chatArgs.maxSteps ? { maxSteps: chatArgs.maxSteps } : {}),
         ...(Array.isArray(chatArgs.history) && chatArgs.history.length > 0 ? { history: chatArgs.history } : {}),
       }),

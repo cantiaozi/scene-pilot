@@ -15,6 +15,8 @@ export type AgentEventType =
 
 export interface AgentEvent {
   taskId: string;
+  /** Target browser session; omitted means "broadcast to every connected page". */
+  sessionId?: string;
   type: AgentEventType;
   at: number;
   message?: string;
@@ -79,6 +81,8 @@ export interface BridgeRequest {
   id: string;
   op: BridgeRequestOp;
   args: unknown;
+  /** Browser session the request is addressed to (server → browser only). */
+  sessionId?: string;
   deadlineMs?: number;
 }
 

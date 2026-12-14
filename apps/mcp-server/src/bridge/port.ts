@@ -2,6 +2,11 @@ import type { AgentEvent } from '@scenepilot/protocol';
 
 export interface BridgeRequestOptions {
   timeoutMs?: number;
+  /**
+   * Target browser session. Omit to address the only connected page; with
+   * several sessions connected the request is rejected as ambiguous.
+   */
+  sessionId?: string;
 }
 
 /**

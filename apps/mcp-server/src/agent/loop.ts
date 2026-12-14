@@ -40,6 +40,8 @@ export interface AgentRunInput {
   text: string;
   mode?: AgentMode;
   taskId?: string;
+  /** Browser session that initiated the task; tool calls are routed back to it. */
+  sessionId?: string;
   /** Prior completed turns; used to resolve follow-ups such as "再执行一次". */
   history?: ChatHistoryTurn[];
 }
@@ -148,12 +150,18 @@ export class AgentRunner {
     const started = Date.now();
     const taskId = input.taskId ?? randomUUID();
     const mode: AgentMode = input.mode ?? 'mock';
+    const sessionId = input.sessionId;
     const maxSteps = this.options.maxSteps ?? MAX_AGENT_STEPS;
     const maxLlmCalls = this.options.maxLlmCalls ?? MAX_LLM_CALLS;
     const recorder = new TraceRecorder(this.options.tracesDir, taskId);
 
     const emit = (event: Omit<AgentEvent, 'taskId' | 'at'>): void => {
-      this.options.onEvent?.({ ...event, taskId, at: Date.now() });
+      this.options.onEvent?.({
+        ...event,
+        taskId,
+        at: Date.now(),
+        ...(sessionId ? { sessionId } : {}),
+      });
     };
 
     let steps = 0;
@@ -296,7 +304,10 @@ export class AgentRunner {
             message: `调用 ${call.name}`,
           });
 
-          const result = await this.options.runtime.execute(call.name, call.arguments);
+          const result = await this.options.runtime.execute(call.name, call.arguments, {
+            ...(sessionId ? { sessionId } : {}),
+            recorder,
+          });
           tokens += result.meta.tokensEstimate;
 
           emit({

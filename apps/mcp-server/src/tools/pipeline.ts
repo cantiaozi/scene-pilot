@@ -17,10 +17,21 @@ import {
   type ToolName,
   type ToolResult,
 } from '@scenepilot/protocol';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { BridgePort } from '../bridge/port.js';
 import type { TraceRecorder } from '../trace/recorder.js';
 
 type Logger = (message: string) => void;
+
+export interface ToolExecutionContext {
+  /**
+   * Browser session that owns this call. Omitted in MCP (stdio) mode, where a
+   * single page is expected; the bridge then routes to the only connection.
+   */
+  sessionId?: string;
+  /** Trace sink for the calling agent task; safe under concurrent sessions. */
+  recorder?: TraceRecorder | null;
+}
 
 export interface ToolRuntimeOptions {
   bridge: BridgePort;
@@ -57,7 +68,13 @@ export class ToolRuntime {
   private readonly webUrl: string;
   private recorder: TraceRecorder | null;
   private cache = new Map<string, ToolResult>();
-  private chain: Promise<void> = Promise.resolve();
+  /** One serialization queue per browser session so pages never block each other. */
+  private chains = new Map<string, Promise<void>>();
+  /**
+   * Trace sink bound to the async call chain of a single tool call. A shared
+   * `recorder` field would be clobbered when two pages run tasks at once.
+   */
+  private readonly traceScope = new AsyncLocalStorage<TraceRecorder>();
 
   constructor(options: ToolRuntimeOptions) {
     this.bridge = options.bridge;
@@ -71,17 +88,36 @@ export class ToolRuntime {
     this.recorder = recorder;
   }
 
-  async execute(name: string, rawArgs: unknown): Promise<ToolResult> {
-    const run = async (): Promise<ToolResult> => this.executeNow(name, rawArgs);
-    const task = this.chain.then(run);
-    this.chain = task.then(
+  async execute(
+    name: string,
+    rawArgs: unknown,
+    context: ToolExecutionContext = {},
+  ): Promise<ToolResult> {
+    const key = context.sessionId ?? '';
+    const previous = this.chains.get(key) ?? Promise.resolve();
+    const recorder = context.recorder ?? this.recorder;
+    const task = previous.then(() =>
+      recorder
+        ? this.traceScope.run(recorder, () => this.executeNow(name, rawArgs, context.sessionId))
+        : this.executeNow(name, rawArgs, context.sessionId),
+    );
+    const tail = task.then(
       () => undefined,
       () => undefined,
     );
+    this.chains.set(key, tail);
+    void tail.then(() => {
+      if (this.chains.get(key) === tail) this.chains.delete(key);
+    });
     return task;
   }
 
-  private async executeNow(name: string, rawArgs: unknown): Promise<ToolResult> {
+  private async executeNow(
+    name: string,
+    rawArgs: unknown,
+    sessionId?: string,
+  ): Promise<ToolResult> {
+    const route = sessionId ? { sessionId } : {};
     const started = Date.now();
     if (!isToolName(name)) {
       const error = {
@@ -117,7 +153,7 @@ export class ToolRuntime {
 
     const requestId = typeof args.requestId === 'string' ? args.requestId : null;
     if (requestId) {
-      const cached = this.cache.get(`${name}:${requestId}`);
+      const cached = this.cache.get(this.cacheKey(sessionId, name, requestId));
       if (cached) {
         this.trace({
           ev: 'tool',
@@ -157,7 +193,10 @@ export class ToolRuntime {
     let snapshot: SnapshotPayload | null = null;
     if (write) {
       try {
-        snapshot = await this.bridge.request<SnapshotPayload>('__snapshot', {}, { timeoutMs: 3000 });
+        snapshot = await this.bridge.request<SnapshotPayload>('__snapshot', {}, {
+          timeoutMs: 3000,
+          ...route,
+        });
       } catch (error) {
         this.logger(`snapshot failed before ${name}: ${String(error)}`);
       }
@@ -166,7 +205,7 @@ export class ToolRuntime {
     let output: { data: unknown; digest: Digest; revision: number; image?: ToolImage };
     try {
       if (toolName === 'report_compose') {
-        const report = await this.composeReport(args);
+        const report = await this.composeReport(args, sessionId);
         output = {
           data: report.data,
           digest: report.digest,
@@ -176,6 +215,7 @@ export class ToolRuntime {
       } else {
         const payload = await this.bridge.request<BrowserPayload>(name, args, {
           timeoutMs: toolName === 'view_capture' ? 25_000 : 15_000,
+          ...route,
         });
         if (!payload || typeof payload !== 'object') {
           throw new ToolFailure('INTERNAL', `${name} 返回空 payload`, '请重试一次。');
@@ -194,7 +234,7 @@ export class ToolRuntime {
           const capture = await this.bridge.request<{ image?: ToolImage }>(
             '__capture',
             { size: 'check' },
-            { timeoutMs: 10_000 },
+            { timeoutMs: 10_000, ...route },
           );
           if (capture?.image) image = capture.image;
         } catch (error) {
@@ -211,7 +251,7 @@ export class ToolRuntime {
         },
         image,
       );
-      this.remember(requestId, name, result);
+      this.remember(sessionId, requestId, name, result);
       this.trace({
         ev: 'tool',
         name,
@@ -226,7 +266,7 @@ export class ToolRuntime {
       const toolError = toToolError(error);
       this.logger(`${name} failed: ${toolError.code} ${toolError.message}`);
       if (write && snapshot) {
-        await this.rollbackIfChanged(snapshot);
+        await this.rollbackIfChanged(snapshot, sessionId);
       }
       const result = errorResult(
         toolError,
@@ -246,20 +286,34 @@ export class ToolRuntime {
     }
   }
 
-  private async rollbackIfChanged(snapshot: SnapshotPayload): Promise<void> {
+  private async rollbackIfChanged(snapshot: SnapshotPayload, sessionId?: string): Promise<void> {
+    const route = sessionId ? { sessionId } : {};
     try {
-      const current = await this.bridge.request<SnapshotPayload>('__snapshot', {}, { timeoutMs: 3000 });
+      const current = await this.bridge.request<SnapshotPayload>('__snapshot', {}, {
+        timeoutMs: 3000,
+        ...route,
+      });
       if (current.state.revision <= snapshot.state.revision) return;
       this.logger(`rolling back scene from r${current.state.revision} to r${snapshot.state.revision}`);
-      await this.bridge.request('__restore', { state: snapshot.state }, { timeoutMs: 5000 });
+      await this.bridge.request('__restore', { state: snapshot.state }, { timeoutMs: 5000, ...route });
     } catch (error) {
       this.logger(`rollback failed: ${String(error)}`);
     }
   }
 
-  private remember(requestId: string | null, name: string, result: ToolResult): void {
+  /** Idempotency cache is keyed per session so two pages never share results. */
+  private cacheKey(sessionId: string | undefined, name: string, requestId: string): string {
+    return `${sessionId ?? '-'}:${name}:${requestId}`;
+  }
+
+  private remember(
+    sessionId: string | undefined,
+    requestId: string | null,
+    name: string,
+    result: ToolResult,
+  ): void {
     if (!requestId) return;
-    this.cache.set(`${name}:${requestId}`, result);
+    this.cache.set(this.cacheKey(sessionId, name, requestId), result);
     while (this.cache.size > 32) {
       const oldest = this.cache.keys().next().value as string | undefined;
       if (!oldest) break;
@@ -269,7 +323,7 @@ export class ToolRuntime {
 
   private trace(event: Parameters<TraceRecorder['record']>[0]): void {
     try {
-      this.recorder?.record(event);
+      (this.traceScope.getStore() ?? this.recorder)?.record(event);
     } catch (error) {
       this.logger(`trace write failed: ${String(error)}`);
     }
@@ -279,23 +333,27 @@ export class ToolRuntime {
    * report_compose is a compound tool: it captures the requested views and
    * assembles a single-page HTML report with title / images / probe table.
    */
-  private async composeReport(args: Record<string, unknown>): Promise<{
+  private async composeReport(args: Record<string, unknown>, sessionId?: string): Promise<{
     data: unknown;
     digest: Digest;
     revision: number;
     image?: ToolImage;
   }> {
+    const route = sessionId ? { sessionId } : {};
     const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : 'ScenePilot 后处理报告';
     const views = Array.isArray(args.views) ? (args.views as string[]) : ['front', 'top', 'left'];
     const includeProbes = args.includeProbes !== false;
 
-    const snapshot = await this.bridge.request<SnapshotPayload>('__snapshot', {}, { timeoutMs: 5000 });
+    const snapshot = await this.bridge.request<SnapshotPayload>('__snapshot', {}, {
+      timeoutMs: 5000,
+      ...route,
+    });
     const state = snapshot.state;
 
     const capture = await this.bridge.request<BrowserPayload>(
       'view_capture',
       { views, width: 1600, height: 1200 },
-      { timeoutMs: 30_000 },
+      { timeoutMs: 30_000, ...route },
     );
     const image = capture.image;
     if (!image) throw new ToolFailure('INTERNAL', '报告截图失败', '请重试或减少视图数量。');

@@ -314,7 +314,11 @@ async function boot(): Promise<void> {
       replaced: '已被其他页面接管',
       error: '连接失败',
     };
-    refs.bridgeText.textContent = detail ?? labels[status];
+    const session = bridge?.getHello()?.sessionId ?? '';
+    refs.bridgeText.textContent =
+      status === 'connected' && session
+        ? `${detail ?? labels[status]} · 会话 ${session.slice(0, 6)}`
+        : detail ?? labels[status];
     chat.setConnected(status === 'connected');
     if (status === 'connected') {
       refs.connectionCard.hidden = true;
@@ -331,7 +335,7 @@ async function boot(): Promise<void> {
       <div class="connection-icon">⇄</div>
       <h3>会话已被其他页面接管</h3>
       <p>${escapeHtml(message)}</p>
-      <p>Bridge 同一时间只服务一个页面。为避免多个标签页反复抢占连接，本页已停止自动重连；要用本页继续操作，请手动接管。</p>
+      <p>每个页面都有独立会话，正常不会出现这个提示；若持续出现，说明服务端已达到会话数上限。本页已停止自动重连。</p>
       <button type="button" class="retry-connect">在本页重新接管</button>`;
     refs.connectionCard.querySelector('.retry-connect')?.addEventListener('click', () => {
       void connectBridge();

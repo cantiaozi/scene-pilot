@@ -75,13 +75,15 @@ describe('WebSocket bridge', () => {
       tokens: 0,
     };
     let seenChat: Record<string, unknown> | null = null;
+    let seenSession: string | null = null;
     const server = new BridgeServer({
       port: 0,
       token: 'secret-token',
       webUrl: 'http://localhost:5173',
       modes: () => ({ mock: true, llm: true, replay: false }),
-      onChat: async (args) => {
+      onChat: async (args, sessionId) => {
         seenChat = args as unknown as Record<string, unknown>;
+        seenSession = sessionId;
         return reply;
       },
       logger: () => undefined,
@@ -107,6 +109,7 @@ describe('WebSocket bridge', () => {
     const ack = await queue.next<Record<string, unknown>>();
     expect(ack.kind).toBe('hello_ack');
     expect((ack.modes as { llm: boolean }).llm).toBe(true);
+    expect(typeof ack.sessionId).toBe('string');
 
     const pending = server.request<{ value: number }>('scene_describe', { detail: 'full' }, { timeoutMs: 2000 });
     const request = await queue.next<{ kind: string; id: string; op: string }>();
@@ -139,6 +142,7 @@ describe('WebSocket bridge', () => {
     expect(chatResponse.kind).toBe('response');
     expect(chatResponse.ok).toBe(true);
     expect(chatResponse.payload.summary).toBe('ok');
+    expect(seenSession).toBe(ack.sessionId);
     expect(seenChat).toMatchObject({
       text: '再执行一次上一条命令',
       history: [{ role: 'user', content: '只看机身。' }],
@@ -156,10 +160,18 @@ describe('WebSocket bridge', () => {
     expect(Date.now() - started).toBeLessThan(1000);
   });
 
-  it('rejects concurrent browser sessions and keeps the newest', async () => {
+  async function startServerWithTwoPages(token: string): Promise<{
+    server: BridgeServer;
+    first: WebSocket;
+    second: WebSocket;
+    firstSession: string;
+    secondSession: string;
+    firstQueue: MessageQueue;
+    secondQueue: MessageQueue;
+  }> {
     const server = new BridgeServer({
       port: 0,
-      token: 'token-2',
+      token,
       webUrl: 'http://localhost:5173',
       modes: () => ({ mock: true, llm: false, replay: true }),
       logger: () => undefined,
@@ -170,15 +182,144 @@ describe('WebSocket bridge', () => {
 
     const first = await openClient(url);
     const firstQueue = queueOf(first);
-    first.send(JSON.stringify({ kind: 'hello', token: 'token-2', viewport: { w: 800, h: 600, dpr: 1 } }));
-    await firstQueue.next();
+    first.send(JSON.stringify({ kind: 'hello', token, viewport: { w: 800, h: 600, dpr: 1 } }));
+    const firstAck = await firstQueue.next<{ sessionId: string }>();
 
     const second = await openClient(url);
     const secondQueue = queueOf(second);
-    const firstClosed = closeCode(first);
-    second.send(JSON.stringify({ kind: 'hello', token: 'token-2', viewport: { w: 800, h: 600, dpr: 1 } }));
-    await secondQueue.next();
-    await expect(firstClosed).resolves.toBe(4002);
+    second.send(JSON.stringify({ kind: 'hello', token, viewport: { w: 800, h: 600, dpr: 1 } }));
+    const secondAck = await secondQueue.next<{ sessionId: string }>();
+
+    return {
+      server,
+      first,
+      second,
+      firstSession: firstAck.sessionId,
+      secondSession: secondAck.sessionId,
+      firstQueue,
+      secondQueue,
+    };
+  }
+
+  it('keeps several browser pages side by side and routes requests by session id', async () => {
+    const { server, first, second, secondSession, secondQueue } =
+      await startServerWithTwoPages('token-2');
+
+    expect(server.sessionCount).toBe(2);
     expect(server.isConnected()).toBe(true);
+
+    const pending = server.request<{ value: number }>(
+      'scene_describe',
+      {},
+      { sessionId: secondSession, timeoutMs: 2000 },
+    );
+    const request = await secondQueue.next<{ id: string; sessionId?: string }>();
+    expect(request.sessionId).toBe(secondSession);
+
+    // A response from a different page must not satisfy the request.
+    first.send(JSON.stringify({ kind: 'response', id: request.id, ok: true, payload: { value: 0 } }));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    second.send(
+      JSON.stringify({ kind: 'response', id: request.id, ok: true, payload: { value: 7 } }),
+    );
+    await expect(pending).resolves.toEqual({ value: 7 });
+  });
+
+  it('rejects ambiguous tool calls when several pages are connected', async () => {
+    const { server } = await startServerWithTwoPages('token-3');
+    await expect(server.request('scene_describe', {})).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('fails only the pending calls of the page that disconnected', async () => {
+    const { server, first, firstSession, secondSession, firstQueue } =
+      await startServerWithTwoPages('token-4');
+
+    const pending = server.request('scene_describe', {}, { sessionId: firstSession, timeoutMs: 5000 });
+    await firstQueue.next();
+
+    const stillAlive = server.request('scene_describe', {}, {
+      sessionId: secondSession,
+      timeoutMs: 5000,
+    });
+
+    const closed = closeCode(first);
+    first.close();
+    await closed;
+
+    await expect(pending).rejects.toMatchObject({ code: 'BRIDGE_UNAVAILABLE' });
+    expect(server.sessionCount).toBe(1);
+    expect(server.isConnected()).toBe(true);
+    stillAlive.catch(() => undefined);
+  });
+
+  it('delivers agent events only to the addressed page', async () => {
+    const { server, firstSession, firstQueue, secondQueue } =
+      await startServerWithTwoPages('token-5');
+
+    server.emitAgentEvent({
+      taskId: 'task_scoped',
+      sessionId: firstSession,
+      type: 'status',
+      at: Date.now(),
+      message: 'scoped',
+    });
+
+    const event = await firstQueue.next<{ payload: { message: string } }>();
+    expect(event.payload.message).toBe('scoped');
+    await expect(secondQueue.next(150)).rejects.toThrow();
+  });
+
+  it('serializes chat turns per page but lets pages run concurrently', async () => {
+    const started: string[] = [];
+    const server = new BridgeServer({
+      port: 0,
+      token: 'token-6',
+      webUrl: 'http://localhost:5173',
+      modes: () => ({ mock: true, llm: false, replay: false }),
+      onChat: async (_args, sessionId) => {
+        started.push(sessionId);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return {
+          taskId: `task_${started.length}`,
+          status: 'done' as const,
+          summary: 'ok',
+          steps: 1,
+          durationMs: 1,
+          llmCalls: 0,
+          tokens: 0,
+        };
+      },
+      logger: () => undefined,
+    });
+    servers.push(server);
+    const { port } = await server.start();
+    const url = `ws://127.0.0.1:${port}`;
+
+    const pageA = await openClient(url);
+    const queueA = queueOf(pageA);
+    pageA.send(JSON.stringify({ kind: 'hello', token: 'token-6', viewport: { w: 800, h: 600, dpr: 1 } }));
+    const ackA = await queueA.next<{ sessionId: string }>();
+
+    const pageB = await openClient(url);
+    const queueB = queueOf(pageB);
+    pageB.send(JSON.stringify({ kind: 'hello', token: 'token-6', viewport: { w: 800, h: 600, dpr: 1 } }));
+    const ackB = await queueB.next<{ sessionId: string }>();
+
+    const chat = (id: string): string =>
+      JSON.stringify({ kind: 'request', id, op: '__chat', args: { text: id, mode: 'mock' } });
+
+    pageA.send(chat('a1'));
+    pageA.send(chat('a2'));
+    pageB.send(chat('b1'));
+
+    // B must not wait behind A's queue: b1 answers before A's second turn.
+    const b1 = await queueB.next<{ id: string; ok: boolean }>();
+    expect(b1.id).toBe('b1');
+
+    const a1 = await queueA.next<{ id: string }>();
+    const a2 = await queueA.next<{ id: string }>();
+    expect([a1.id, a2.id]).toEqual(['a1', 'a2']);
+    expect(started[0]).toBe(ackA.sessionId);
+    expect(started).toContain(ackB.sessionId);
   });
 });

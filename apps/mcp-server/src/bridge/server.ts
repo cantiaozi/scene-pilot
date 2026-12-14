@@ -1,6 +1,5 @@
 import {
   BRIDGE_CLOSE_PROTOCOL,
-  BRIDGE_CLOSE_REPLACED,
   BRIDGE_CLOSE_UNAUTHORIZED,
   ToolFailure,
   isErrorCode,
@@ -34,48 +33,70 @@ export interface BridgeServerOptions {
   token: string;
   webUrl: string;
   modes: () => BridgeModes;
-  onChat?: (args: ChatArgs) => Promise<ChatReply>;
+  /** `sessionId` identifies the page that asked for the chat turn. */
+  onChat?: (args: ChatArgs, sessionId: string) => Promise<ChatReply>;
   logger?: Logger;
   hints?: () => string[];
+  /** Upper bound on simultaneously connected browser pages. */
+  maxSessions?: number;
 }
 
 interface PendingRequest {
+  sessionId: string;
   resolve: (value: unknown) => void;
   reject: (error: unknown) => void;
   timer: NodeJS.Timeout;
 }
 
+interface ClientSession {
+  id: string;
+  socket: WebSocket;
+  lastSeen: number;
+  /** Chat turns are serialized per page, not globally. */
+  chatChain: Promise<unknown>;
+}
+
+const DEFAULT_MAX_SESSIONS = 16;
+const HEARTBEAT_INTERVAL_MS = 30_000;
+const HEARTBEAT_TIMEOUT_MS = 90_000;
+
 /**
- * Local WebSocket bridge (ADR-02): browser connects to 127.0.0.1 only, first
+ * Local WebSocket bridge (ADR-02): browsers connect to 127.0.0.1 only, first
  * frame must carry the server-generated token. Server sends tool requests;
  * browser replies; agent events are pushed in the opposite direction.
+ *
+ * Multiple pages may be connected at once (one session per page). Tool calls
+ * carrying a `sessionId` are routed to that page; calls without one fall back
+ * to the single connected page and are rejected as ambiguous when several are
+ * connected — which keeps the MCP (stdio) path one-to-one.
  */
 export class BridgeServer implements BridgePort {
   private readonly options: BridgeServerOptions;
   private readonly logger: Logger;
+  private readonly maxSessions: number;
   private wss: WebSocketServer | null = null;
-  private socket: WebSocket | null = null;
+  private clients = new Map<string, ClientSession>();
   private pending = new Map<string, PendingRequest>();
-  private authed = false;
-  private sessionId = randomUUID();
-  private chatChain: Promise<unknown> = Promise.resolve();
   private heartbeat: NodeJS.Timeout | null = null;
-  private lastSeen = 0;
 
   constructor(options: BridgeServerOptions) {
     this.options = options;
     this.logger = options.logger ?? ((message) => console.error(`[bridge] ${message}`));
+    this.maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
   }
 
-  get isAuthed(): boolean {
-    return this.authed && this.socket?.readyState === WebSocket.OPEN;
+  get sessionCount(): number {
+    return this.clients.size;
   }
 
   isConnected(): boolean {
-    return this.isAuthed;
+    for (const client of this.clients.values()) {
+      if (client.socket.readyState === WebSocket.OPEN) return true;
+    }
+    return false;
   }
 
-  setChatHandler(handler: (args: ChatArgs) => Promise<ChatReply>): void {
+  setChatHandler(handler: (args: ChatArgs, sessionId: string) => Promise<ChatReply>): void {
     this.options.onChat = handler;
   }
 
@@ -105,15 +126,7 @@ export class BridgeServer implements BridgePort {
     wss.on('connection', (socket) => this.handleConnection(socket));
     const address = wss.address();
     const actualPort = typeof address === 'object' && address ? address.port : this.options.port;
-    this.heartbeat = setInterval(() => {
-      if (!this.socket) return;
-      if (Date.now() - this.lastSeen > 90_000) {
-        this.logger('heartbeat timeout, closing browser socket');
-        this.socket.close(BRIDGE_CLOSE_PROTOCOL, 'heartbeat timeout');
-      } else {
-        this.sendRaw({ kind: 'ping', at: Date.now() });
-      }
-    }, 30_000);
+    this.heartbeat = setInterval(() => this.sweepSessions(), HEARTBEAT_INTERVAL_MS);
     this.heartbeat.unref();
 
     this.logger(`listening on ws://127.0.0.1:${actualPort}`);
@@ -123,10 +136,11 @@ export class BridgeServer implements BridgePort {
   async stop(): Promise<void> {
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = null;
-    this.rejectPending(new ToolFailure('BRIDGE_UNAVAILABLE', 'Bridge 已关闭', '请重新启动 pnpm dev。'));
-    this.socket?.close(1000, 'server shutdown');
-    this.socket = null;
-    this.authed = false;
+    this.rejectAllPending(new ToolFailure('BRIDGE_UNAVAILABLE', 'Bridge 已关闭', '请重新启动 pnpm dev。'));
+    for (const client of this.clients.values()) {
+      client.socket.close(1000, 'server shutdown');
+    }
+    this.clients.clear();
     await new Promise<void>((resolve) => {
       if (!this.wss) return resolve();
       this.wss.close(() => resolve());
@@ -134,16 +148,27 @@ export class BridgeServer implements BridgePort {
     });
   }
 
+  private sweepSessions(): void {
+    const now = Date.now();
+    for (const client of [...this.clients.values()]) {
+      if (now - client.lastSeen > HEARTBEAT_TIMEOUT_MS) {
+        this.logger(`heartbeat timeout, closing session ${client.id.slice(0, 8)}`);
+        client.socket.close(BRIDGE_CLOSE_PROTOCOL, 'heartbeat timeout');
+        continue;
+      }
+      this.sendTo(client, { kind: 'ping', at: now });
+    }
+  }
+
   private handleConnection(socket: WebSocket): void {
     this.logger('browser socket connected, waiting for hello');
-    let greeted = false;
+    let session: ClientSession | null = null;
     const helloTimer = setTimeout(() => {
-      if (!greeted) socket.close(BRIDGE_CLOSE_UNAUTHORIZED, 'hello timeout');
+      if (!session) socket.close(BRIDGE_CLOSE_UNAUTHORIZED, 'hello timeout');
     }, 5000);
     helloTimer.unref();
 
     socket.on('message', (raw) => {
-      this.lastSeen = Date.now();
       let message: BridgeMessage;
       try {
         message = JSON.parse(raw.toString()) as BridgeMessage;
@@ -152,23 +177,24 @@ export class BridgeServer implements BridgePort {
         return;
       }
 
-      if (!greeted) {
+      if (!session) {
         if (message.kind !== 'hello') {
           socket.close(BRIDGE_CLOSE_UNAUTHORIZED, 'hello required');
           return;
         }
-        greeted = true;
         clearTimeout(helloTimer);
-        this.handleHello(socket, message as BridgeHello);
+        session = this.handleHello(socket, message as BridgeHello);
         return;
       }
 
+      session.lastSeen = Date.now();
+
       if (message.kind === 'request') {
-        void this.handleBrowserRequest(socket, message as BridgeRequest);
+        void this.handleBrowserRequest(session, message as BridgeRequest);
       } else if (message.kind === 'response') {
-        this.handleResponse(message as BridgeResponse);
+        this.handleResponse(session, message as BridgeResponse);
       } else if (message.kind === 'ping') {
-        this.sendRaw({ kind: 'pong', at: Date.now() });
+        socket.send(JSON.stringify({ kind: 'pong', at: Date.now() }));
       } else if (message.kind === 'hello') {
         socket.close(BRIDGE_CLOSE_PROTOCOL, 'duplicate hello');
       }
@@ -176,13 +202,8 @@ export class BridgeServer implements BridgePort {
 
     socket.on('close', () => {
       clearTimeout(helloTimer);
-      if (this.socket !== socket) return;
-      this.logger('browser disconnected');
-      this.authed = false;
-      this.socket = null;
-      this.rejectPending(
-        new ToolFailure('BRIDGE_UNAVAILABLE', '浏览器连接已断开', `请重新打开 ${this.options.webUrl}/?token=…`),
-      );
+      if (!session) return;
+      this.removeSession(session, 'browser disconnected');
     });
 
     socket.on('error', (error) => {
@@ -190,36 +211,59 @@ export class BridgeServer implements BridgePort {
     });
   }
 
-  private handleHello(socket: WebSocket, hello: BridgeHello): void {
+  private handleHello(socket: WebSocket, hello: BridgeHello): ClientSession | null {
     if (hello.token !== this.options.token) {
       this.logger('rejected browser: invalid token');
       socket.close(BRIDGE_CLOSE_UNAUTHORIZED, 'invalid token');
-      return;
+      return null;
     }
-    if (this.socket && this.socket !== socket) {
-      this.socket.close(BRIDGE_CLOSE_REPLACED, 'replaced by a new session');
-      this.rejectPending(new ToolFailure('CONFLICT', '页面已被新会话替换', '请使用最新打开的页面。'));
+    if (this.clients.size >= this.maxSessions) {
+      this.logger(`rejected browser: session limit ${this.maxSessions} reached`);
+      socket.close(BRIDGE_CLOSE_PROTOCOL, 'too many sessions');
+      return null;
     }
-    this.socket = socket;
-    this.authed = true;
-    this.sessionId = randomUUID();
-    this.lastSeen = Date.now();
+
+    const session: ClientSession = {
+      id: randomUUID(),
+      socket,
+      lastSeen: Date.now(),
+      chatChain: Promise.resolve(),
+    };
+    this.clients.set(session.id, session);
 
     const modes = this.options.modes();
     const ack: BridgeHelloAck = {
       kind: 'hello_ack',
-      sessionId: this.sessionId,
+      sessionId: session.id,
       protocolVersion: 1,
       modes,
       hints: this.options.hints?.() ?? [],
     };
     socket.send(JSON.stringify(ack));
-    this.logger(`browser authenticated (session ${this.sessionId.slice(0, 8)})`);
+    this.logger(
+      `browser authenticated (session ${session.id.slice(0, 8)}, ${this.clients.size} connected)`,
+    );
+    return session;
   }
 
-  private async handleBrowserRequest(socket: WebSocket, request: BridgeRequest): Promise<void> {
+  private removeSession(session: ClientSession, reason: string): void {
+    if (!this.clients.delete(session.id)) return;
+    this.rejectPendingFor(
+      session.id,
+      new ToolFailure(
+        'BRIDGE_UNAVAILABLE',
+        '浏览器连接已断开',
+        `请重新打开 ${this.options.webUrl}/?token=…`,
+      ),
+    );
+    this.logger(
+      `${reason} (session ${session.id.slice(0, 8)}, ${this.clients.size} remaining)`,
+    );
+  }
+
+  private async handleBrowserRequest(session: ClientSession, request: BridgeRequest): Promise<void> {
     if (request.op !== '__chat') {
-      this.respond(socket, request.id, false, undefined, {
+      this.respond(session.socket, request.id, false, undefined, {
         code: 'INVALID_ARG',
         message: `浏览器端不接受 op ${request.op}`,
         hint: '只有 __chat 可由浏览器发起。',
@@ -228,7 +272,7 @@ export class BridgeServer implements BridgePort {
     }
     const args = (request.args ?? {}) as ChatArgs;
     if (typeof args.text !== 'string' || args.text.trim().length === 0) {
-      this.respond(socket, request.id, false, undefined, {
+      this.respond(session.socket, request.id, false, undefined, {
         code: 'INVALID_ARG',
         message: '对话内容不能为空',
         hint: '请提供自然语言指令。',
@@ -236,7 +280,7 @@ export class BridgeServer implements BridgePort {
       return;
     }
     if (!this.options.onChat) {
-      this.respond(socket, request.id, false, undefined, {
+      this.respond(session.socket, request.id, false, undefined, {
         code: 'INTERNAL',
         message: 'Agent 未初始化',
         hint: '请重启 MCP Server。',
@@ -244,17 +288,17 @@ export class BridgeServer implements BridgePort {
       return;
     }
 
-    const task = this.chatChain.then(async () => {
+    const task = session.chatChain.then(async () => {
       try {
-        const reply = await this.options.onChat!(args);
-        this.respond(socket, request.id, true, reply);
+        const reply = await this.options.onChat!(args, session.id);
+        this.respond(session.socket, request.id, true, reply);
       } catch (error) {
         const toolError = toToolError(error);
         this.logger(`chat failed: ${toolError.code} ${toolError.message}`);
-        this.respond(socket, request.id, false, undefined, toolError);
+        this.respond(session.socket, request.id, false, undefined, toolError);
       }
     });
-    this.chatChain = task.catch(() => undefined);
+    session.chatChain = task.catch(() => undefined);
     await task;
   }
 
@@ -272,9 +316,10 @@ export class BridgeServer implements BridgePort {
     socket.send(JSON.stringify(response));
   }
 
-  private handleResponse(response: BridgeResponse): void {
+  private handleResponse(session: ClientSession, response: BridgeResponse): void {
     const pending = this.pending.get(response.id);
-    if (!pending) return;
+    // A page may only answer requests addressed to its own session.
+    if (!pending || pending.sessionId !== session.id) return;
     this.pending.delete(response.id);
     clearTimeout(pending.timer);
     if (response.ok) {
@@ -294,14 +339,12 @@ export class BridgeServer implements BridgePort {
   }
 
   request<T = unknown>(op: string, args: unknown, options: BridgeRequestOptions = {}): Promise<T> {
-    if (!this.isConnected() || !this.socket) {
-      return Promise.reject(
-        new ToolFailure(
-          'BRIDGE_UNAVAILABLE',
-          '浏览器尚未连接到 Bridge',
-          `请先在浏览器打开 ${this.options.webUrl.replace(/\/$/, '')}/?token=<token>，再重试。`,
-        ),
-      );
+    let session: ClientSession;
+    try {
+      session = this.pickSession(op, options.sessionId);
+    } catch (error) {
+      // Callers rely on a rejected promise, never a synchronous throw.
+      return Promise.reject(error);
     }
     const id = randomUUID();
     const timeoutMs = options.timeoutMs ?? 15_000;
@@ -312,31 +355,86 @@ export class BridgeServer implements BridgePort {
       }, timeoutMs);
       timer.unref();
       this.pending.set(id, {
+        sessionId: session.id,
         resolve: resolve as (value: unknown) => void,
         reject,
         timer,
       });
-      this.sendRaw({
+      this.sendTo(session, {
         kind: 'request',
         id,
         op,
         args,
+        sessionId: session.id,
         deadlineMs: timeoutMs,
       });
     });
   }
 
   emitAgentEvent(event: AgentEvent): void {
-    this.sendRaw({ kind: 'event', type: 'agent', payload: event, at: event.at });
+    const message: BridgeMessage = { kind: 'event', type: 'agent', payload: event, at: event.at };
+    if (event.sessionId) {
+      const target = this.clients.get(event.sessionId);
+      if (target) {
+        this.sendTo(target, message);
+        return;
+      }
+    }
+    this.broadcast(message);
   }
 
-  private sendRaw(message: BridgeMessage): void {
-    if (this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify(message));
+  /** Resolve the browser page a request should go to, or explain why it cannot. */
+  private pickSession(op: string, sessionId?: string): ClientSession {
+    if (sessionId) {
+      const client = this.clients.get(sessionId);
+      if (client && client.socket.readyState === WebSocket.OPEN) return client;
+      throw new ToolFailure(
+        'BRIDGE_UNAVAILABLE',
+        `浏览器会话 ${sessionId.slice(0, 8)} 已断开`,
+        '请重新打开页面后再试。',
+      );
+    }
+    const live = [...this.clients.values()].filter(
+      (client) => client.socket.readyState === WebSocket.OPEN,
+    );
+    if (live.length === 1) return live[0] as ClientSession;
+    if (live.length === 0) {
+      throw new ToolFailure(
+        'BRIDGE_UNAVAILABLE',
+        '浏览器尚未连接到 Bridge',
+        `请先在浏览器打开 ${this.options.webUrl.replace(/\/$/, '')}/?token=<token>，再重试。工具不会挂起等待。`,
+      );
+    }
+    throw new ToolFailure(
+      'CONFLICT',
+      `检测到 ${live.length} 个浏览器会话，无法确定 ${op} 的目标页面`,
+      '网页对话会自动携带会话 id；MCP（stdio）模式下请只保留一个页面。',
+    );
+  }
+
+  private sendTo(session: ClientSession, message: BridgeMessage): void {
+    if (session.socket.readyState === WebSocket.OPEN) {
+      session.socket.send(JSON.stringify(message));
     }
   }
 
-  private rejectPending(error: unknown): void {
+  private broadcast(message: BridgeMessage): void {
+    const raw = JSON.stringify(message);
+    for (const client of this.clients.values()) {
+      if (client.socket.readyState === WebSocket.OPEN) client.socket.send(raw);
+    }
+  }
+
+  private rejectPendingFor(sessionId: string, error: unknown): void {
+    for (const [id, pending] of this.pending) {
+      if (pending.sessionId !== sessionId) continue;
+      clearTimeout(pending.timer);
+      this.pending.delete(id);
+      pending.reject(error);
+    }
+  }
+
+  private rejectAllPending(error: unknown): void {
     for (const pending of this.pending.values()) {
       clearTimeout(pending.timer);
       pending.reject(error);

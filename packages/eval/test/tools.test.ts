@@ -619,4 +619,64 @@ describe('tool runtime contract', () => {
     expect(second).toBe(first);
     expect(second.meta.revision).toBe(first.meta.revision);
   });
+
+  it('TC-51 scopes the idempotency cache per browser session', async () => {
+    const requestId = 'req-tc-51';
+    const first = await harness.runtime.execute('scene_describe', { requestId }, { sessionId: 'page-a' });
+    const sameSession = await harness.runtime.execute(
+      'scene_describe',
+      { requestId },
+      { sessionId: 'page-a' },
+    );
+    const otherSession = await harness.runtime.execute(
+      'scene_describe',
+      { requestId },
+      { sessionId: 'page-b' },
+    );
+
+    expect(sameSession).toBe(first);
+    expect(otherSession).not.toBe(first);
+    expect(first.meta.revision).toBe(otherSession.meta.revision);
+  });
+
+  it('TC-52 does not serialize tool calls across sessions', async () => {
+    let releaseSlow: (() => void) | null = null;
+    const started: string[] = [];
+    const base = harness.bridge;
+    const gated = {
+      isConnected: () => true,
+      request: async <T,>(op: string, args: unknown, options?: { sessionId?: string }): Promise<T> => {
+        const session = options?.sessionId ?? '-';
+        started.push(session);
+        if (session === 'slow') {
+          await new Promise<void>((resolve) => {
+            releaseSlow = resolve;
+          });
+        }
+        return base.request<T>(op, args, options);
+      },
+    };
+    const runtime = new ToolRuntime({
+      bridge: gated,
+      reportsDir: harness.reportsDir,
+      logger: () => undefined,
+    });
+
+    const slow = runtime.execute('scene_describe', {}, { sessionId: 'slow' });
+    const fast = runtime.execute('scene_describe', {}, { sessionId: 'fast' });
+
+    // With a single global queue the fast call could never start while slow is gated.
+    await Promise.race([
+      fast,
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('fast session was blocked by slow session')), 500),
+      ),
+    ]);
+    expect(started).toContain('fast');
+
+    // TS cannot see the assignment that happens inside the gated request.
+    (releaseSlow as (() => void) | null)?.();
+    const slowResult = await slow;
+    expect(slowResult.ok).toBe(true);
+  });
 });
