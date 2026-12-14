@@ -1,0 +1,27 @@
+# NOTICE
+
+ScenePilot is an independent, from-scratch project. It contains no code,
+assets, or data from any former employer or proprietary codebase.
+
+## Third-party software
+
+| Component | License | Usage |
+| --- | --- | --- |
+| [three.js](https://threejs.org/) | MIT | 3D rendering kernel (`packages/viewer`) |
+| [@modelcontextprotocol/sdk](https://github.com/modelcontextprotocol/typescript-sdk) | MIT | MCP stdio transport (`apps/mcp-server`) |
+| [ws](https://github.com/websockets/ws) | MIT | WebSocket bridge (`apps/mcp-server`) |
+| [Vite](https://vite.dev/) | MIT | Web dev server and build (`apps/web`) |
+| [Vitest](https://vitest.dev/) | MIT | Unit tests |
+| [tsx](https://github.com/privatenumber/tsx) | MIT | TypeScript dev runner |
+| [Playwright Core](https://playwright.dev/) | Apache-2.0 | Browser smoke test only (system Chrome, no bundled browser) |
+
+## Data
+
+The default scene is fully synthetic and generated at runtime
+(`apps/web/src/data/synthetic.ts`). No external CFD dataset is bundled.
+Optional real-data support reads public glTF 2.0 + sidecar JSON files that the
+user downloads themselves; no proprietary format is used.
+
+## Trademarks
+
+Product names, logos, and brands are property of their respective owners.

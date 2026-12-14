@@ -1,0 +1,19 @@
+{
+  "name": "@scenepilot/eval",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ScenePilot evaluation harness: 24 mock-mode cases, metrics report",
+  "scripts": {
+    "build": "tsc -b",
+    "eval": "node dist/run.js",
+    "smoke": "node dist/smoke.js"
+  },
+  "dependencies": {
+    "@scenepilot/mcp-server": "workspace:*",
+    "@scenepilot/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.0"
+  }
+}

@@ -1,0 +1,99 @@
+[
+  {
+    "id": "C1",
+    "category": "C",
+    "instruction": "看压力系数，turbo 色带，范围 -1 到 1。",
+    "expect": {
+      "field": {
+        "name": "PressureCoefficient",
+        "colormap": "turbo",
+        "range": [-1, 1]
+      },
+      "maxSteps": 2
+    }
+  },
+  {
+    "id": "C2",
+    "category": "C",
+    "instruction": "显示速度场，viridis，范围 0 到 60。",
+    "expect": {
+      "field": {
+        "name": "Velocity",
+        "colormap": "viridis",
+        "range": [0, 60]
+      },
+      "maxSteps": 2
+    }
+  },
+  {
+    "id": "C3",
+    "category": "C",
+    "instruction": "看压力系数 turbo ±1，y=0 切一刀。",
+    "expect": {
+      "field": {
+        "name": "PressureCoefficient",
+        "colormap": "turbo",
+        "range": [-1, 1]
+      },
+      "slice": {
+        "enabled": true,
+        "axis": "y",
+        "position": 0
+      },
+      "maxSteps": 4
+    }
+  },
+  {
+    "id": "C4",
+    "category": "C",
+    "instruction": "沿 z=0.5 剖切。",
+    "expect": {
+      "slice": {
+        "enabled": true,
+        "axis": "z",
+        "position": 0.5
+      },
+      "maxSteps": 4
+    }
+  },
+  {
+    "id": "C5",
+    "category": "C",
+    "instruction": "加流线。",
+    "expect": {
+      "streamlines": true,
+      "maxSteps": 2
+    }
+  },
+  {
+    "id": "C6",
+    "category": "C",
+    "instruction": "隐藏流线。",
+    "expect": {
+      "streamlines": false,
+      "maxSteps": 2
+    }
+  },
+  {
+    "id": "C7",
+    "category": "C",
+    "instruction": "读取机身压力系数的探针值。",
+    "expect": {
+      "probesAtLeast": 1,
+      "maxSteps": 3
+    }
+  },
+  {
+    "id": "C8",
+    "category": "C",
+    "instruction": "温度云图 coolwarm，范围 280 到 320。",
+    "expect": {
+      "field": {
+        "name": "Temperature",
+        "colormap": "coolwarm",
+        "range": [280, 320]
+      },
+      "maxSteps": 2
+    }
+  }
+]

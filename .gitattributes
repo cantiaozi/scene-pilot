@@ -1,0 +1,13 @@
+# Normalize line endings so Windows checkouts and Linux CI agree.
+* text=auto eol=lf
+
+# Binary assets
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+
+# Keep lockfile and generated scripts untouched
+pnpm-lock.yaml text eol=lf

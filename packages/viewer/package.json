@@ -1,0 +1,26 @@
+{
+  "name": "@scenepilot/viewer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "three.js rendering core: state projection, field color mapping, clipping, streamlines, GPU picking, capture",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@scenepilot/protocol": "workspace:*",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0"
+  }
+}

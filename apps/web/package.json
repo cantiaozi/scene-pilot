@@ -1,0 +1,21 @@
+{
+  "name": "@scenepilot/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ScenePilot web app: canvas, scene tree, chat panel, trace panel, WebSocket bridge client",
+  "scripts": {
+    "dev": "vite --config vite.config.ts",
+    "build": "vite build --config vite.config.ts",
+    "preview": "vite preview --config vite.config.ts"
+  },
+  "dependencies": {
+    "@scenepilot/protocol": "workspace:*",
+    "@scenepilot/viewer": "workspace:*",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "vite": "^8.4.2"
+  }
+}

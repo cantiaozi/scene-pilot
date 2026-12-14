@@ -1,0 +1,73 @@
+[
+  {
+    "id": "B1",
+    "category": "B",
+    "instruction": "只看机身。",
+    "expect": {
+      "visibility": {
+        "Fuselage": true,
+        "WingLeft": false,
+        "WingRight": false,
+        "Tail": false
+      },
+      "maxSteps": 2
+    }
+  },
+  {
+    "id": "B2",
+    "category": "B",
+    "instruction": "隐藏左右机翼。",
+    "expect": {
+      "visibility": {
+        "Fuselage": true,
+        "WingLeft": false,
+        "WingRight": false
+      },
+      "maxSteps": 2
+    }
+  },
+  {
+    "id": "B3",
+    "category": "B",
+    "instruction": "隐藏尾翼。",
+    "expect": {
+      "visibility": {
+        "Tail": false,
+        "Fuselage": true
+      },
+      "maxSteps": 2
+    }
+  },
+  {
+    "id": "B4",
+    "category": "B",
+    "instruction": "显示全部实体。",
+    "expect": {
+      "visibility": {
+        "Fuselage": true,
+        "WingLeft": true,
+        "WingRight": true,
+        "Tail": true
+      },
+      "maxSteps": 2
+    }
+  },
+  {
+    "id": "B5",
+    "category": "B",
+    "instruction": "切到俯视图。",
+    "expect": {
+      "cameraPreset": "top",
+      "maxSteps": 2
+    }
+  },
+  {
+    "id": "B6",
+    "category": "B",
+    "instruction": "等轴测全览。",
+    "expect": {
+      "cameraPreset": "iso",
+      "maxSteps": 2
+    }
+  }
+]

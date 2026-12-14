@@ -1,0 +1,19 @@
+node_modules/
+dist/
+.npm-cache/
+.pnpm-store/
+.tmp/
+
+# Internal design docs are kept out of the published repository.
+docs/
+.scenepilot-dev.json
+*.tsbuildinfo
+.env
+.env.local
+traces/
+reports/*.png
+reports/*.json
+reports/*.html
+!reports/.gitkeep
+.DS_Store
+coverage/

@@ -1,0 +1,63 @@
+[
+  {
+    "id": "D1",
+    "category": "D",
+    "instruction": "出一份三视图报告。",
+    "expect": {
+      "reportsAtLeast": 1,
+      "capturesAtLeast": 1,
+      "maxSteps": 3
+    }
+  },
+  {
+    "id": "D2",
+    "category": "D",
+    "instruction": "看压力系数 turbo ±1，y=0 切一刀，加流线，出三视图。",
+    "expect": {
+      "field": {
+        "name": "PressureCoefficient",
+        "colormap": "turbo",
+        "range": [-1, 1]
+      },
+      "slice": {
+        "enabled": true,
+        "axis": "y",
+        "position": 0
+      },
+      "streamlines": true,
+      "capturesAtLeast": 1,
+      "maxSteps": 6
+    }
+  },
+  {
+    "id": "D3",
+    "category": "D",
+    "instruction": "只看机身，隐藏机翼，左前 45 度，出 1920×1080 的图。",
+    "expect": {
+      "visibility": {
+        "Fuselage": true,
+        "WingLeft": false,
+        "WingRight": false,
+        "Tail": false
+      },
+      "cameraPreset": "iso",
+      "capturesAtLeast": 1,
+      "captureWidth": 1920,
+      "maxSteps": 5
+    }
+  },
+  {
+    "id": "D4",
+    "category": "D",
+    "instruction": "生成压力云图报告：turbo ±1，前/上/左三视图。",
+    "expect": {
+      "field": {
+        "name": "PressureCoefficient",
+        "colormap": "turbo",
+        "range": [-1, 1]
+      },
+      "reportsAtLeast": 1,
+      "maxSteps": 4
+    }
+  }
+]
