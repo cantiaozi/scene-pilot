@@ -30,7 +30,7 @@ const DEFAULT_HINTS: Record<ErrorCode, string> = {
   TIMEOUT: '操作超时，请减少负载（关闭流线或降低截图分辨率）后重试一次。',
   CONFLICT: '场景已变化，请重新调用 scene_describe 获取最新状态。',
   LOOP_DETECTED: '检测到重复操作，请换一个思路，或向用户请求澄清。',
-  STEP_LIMIT: '已达到 12 步上限，请总结当前进展并请求用户澄清。',
+  STEP_LIMIT: '已达到工具步数/LLM 调用上限，请总结当前进展或把任务拆小后重试。',
   NEEDS_CONFIRM: '该操作具有破坏性，需要用户明确确认后重试。',
   INTERNAL: '内部错误，请重试一次；仍失败则停止并说明原因。',
 };

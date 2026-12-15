@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { ToolRuntime, AgentRunner, MockPort, createReplayPort, findLatestTraceFile, readTraceToolCalls } from '../src/core.js';
+import {
+  ToolRuntime,
+  AgentRunner,
+  MockPort,
+  createReplayPort,
+  findLatestTraceFile,
+  readTraceToolCalls,
+  COMPUTER_USE_TOOL,
+} from '../src/core.js';
+import { okResult, toDigest } from '@scenepilot/protocol';
 import type { BridgePort } from '../src/bridge/port.js';
 import type { ChatPort, ChatRequest, ChatResponse } from '../src/agent/types.js';
 import { SimulatedBridge } from '../../../packages/eval/src/simulatedBridge.js';
@@ -60,6 +69,76 @@ describe('agent loop (MockPort + simulated browser)', () => {
       maxTokens: 0,
     });
     expect(first.toolCalls[0]?.name).toBe(calls[0].name);
+  });
+
+  it('executes an internal computer_use tool and passes its screenshot to the LLM', async () => {
+    const bridge = new SimulatedBridge();
+    const runtime = new ToolRuntime({
+      bridge,
+      reportsDir: tempDir('cua-reports'),
+      logger: () => undefined,
+    });
+    const requests: ChatRequest[] = [];
+    const fakePort: ChatPort = {
+      id: 'fake-llm',
+      async chat(request: ChatRequest): Promise<ChatResponse> {
+        requests.push(request);
+        if (requests.length === 1) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'call_cua', name: 'computer_use', arguments: { action: 'screenshot' } }],
+            usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+          };
+        }
+        return {
+          content: '看到界面。',
+          toolCalls: [],
+          usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        };
+      },
+    };
+    let seenSession: string | undefined;
+    let seenArgs: unknown;
+    const agent = new AgentRunner({
+      runtime,
+      tracesDir: tempDir('cua-traces'),
+      ports: { mock: () => new MockPort(), llm: () => fakePort },
+      internalTools: [
+        {
+          spec: COMPUTER_USE_TOOL,
+          async execute(args, context) {
+            seenArgs = args;
+            seenSession = context.sessionId;
+            const state = bridge.getState();
+            return okResult(
+              { action: 'screenshot', screenshot: { width: 1, height: 1 } },
+              toDigest(state),
+              { revision: state.revision, durationMs: 3 },
+              { mimeType: 'image/png', data: 'AAAA', width: 1, height: 1 },
+            );
+          },
+        },
+      ],
+      logger: () => undefined,
+    });
+
+    const reply = await agent.run({
+      text: '看看现在界面',
+      mode: 'llm',
+      sessionId: 'session-test',
+    });
+
+    expect(reply.status).toBe('done');
+    expect(reply.steps).toBe(1);
+    expect(reply.summary).toBe('看到界面。');
+    expect(seenArgs).toEqual({ action: 'screenshot' });
+    expect(seenSession).toBe('session-test');
+    expect(requests[0]?.tools.some((tool) => tool.name === 'computer_use')).toBe(true);
+    const toolMessage = requests[1]?.messages.find((message) => message.role === 'tool');
+    expect(toolMessage?.role).toBe('tool');
+    if (toolMessage?.role === 'tool') {
+      expect(toolMessage.image).toMatchObject({ mimeType: 'image/png', data: 'AAAA' });
+    }
   });
 
   it('aborts after three identical tool calls', async () => {

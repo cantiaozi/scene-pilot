@@ -2,10 +2,11 @@ import { hasReplayTrace } from './trace/recorder.js';
 import { createMockPort } from './agent/mock.js';
 import { DeepSeekPort } from './agent/deepseek.js';
 import { createReplayPort } from './agent/replay.js';
-import { AgentRunner } from './agent/loop.js';
+import { AgentRunner, type InternalAgentTool } from './agent/loop.js';
 import { BridgeServer } from './bridge/server.js';
 import { bridgeUrlHint, loadConfig } from './config.js';
 import { ToolRuntime } from './tools/pipeline.js';
+import { COMPUTER_USE_TOOL, ComputerUse } from './agent/computerUse.js';
 import { startMcpStdio } from './mcp/server.js';
 import type { ChatReply } from '@scenepilot/protocol';
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -49,6 +50,11 @@ async function main(): Promise<void> {
       if (!hasReplayTrace(config.tracesDir)) {
         hints.push('Replay 暂无轨迹：完成一次任务后即可回放。');
       }
+      if (llmAvailable && config.computerUse.enabled) {
+        hints.push(
+          `DeepSeek 的 computer_use 通过 CDP 控制浏览器；Chrome/Edge 136+ 要求独立 user-data-dir，普通 Chrome 标签页没有 CDP 端点，无法被控制。请使用 pnpm dev 打开的可控窗口（CDP ${config.computerUse.cdpUrl}），或设置 SCENEPILOT_CDP_URL 指向自己启动的调试浏览器；不需要该功能可在 .env 设置 SCENEPILOT_CUA=0。`,
+        );
+      }
       return hints;
     },
   });
@@ -60,9 +66,22 @@ async function main(): Promise<void> {
     logger: (message) => console.error(`[tools] ${message}`),
   });
 
+  const internalTools: InternalAgentTool[] = [];
+  if (config.computerUse.enabled) {
+    const computerUse = new ComputerUse({
+      cdpUrl: config.computerUse.cdpUrl,
+      logger: (message) => console.error(`[computer-use] ${message}`),
+    });
+    internalTools.push({
+      spec: COMPUTER_USE_TOOL,
+      execute: (args, context) => computerUse.execute(args, context.sessionId),
+    });
+  }
+
   const agent = new AgentRunner({
     runtime,
     tracesDir: config.tracesDir,
+    internalTools,
     ports: {
       mock: () => createMockPort(),
       ...(llmAvailable

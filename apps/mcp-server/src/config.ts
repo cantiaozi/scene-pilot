@@ -10,6 +10,11 @@ export interface DeepSeekConfig {
   timeoutMs: number;
 }
 
+export interface ComputerUseConfig {
+  enabled: boolean;
+  cdpUrl: string;
+}
+
 export interface ServerConfig {
   projectRoot: string;
   bridgePort: number;
@@ -18,6 +23,7 @@ export interface ServerConfig {
   tracesDir: string;
   reportsDir: string;
   deepseek: DeepSeekConfig;
+  computerUse: ComputerUseConfig;
   dev: boolean;
 }
 
@@ -109,6 +115,12 @@ export function loadConfig(options: LoadConfigOptions = {}): ServerConfig {
       // alias kept alive only by the provider's fuzzy routing.
       model: process.env.DEEPSEEK_MODEL?.trim() || 'deepseek-flash',
       timeoutMs: Number.parseInt(process.env.DEEPSEEK_TIMEOUT_MS ?? '60000', 10),
+    },
+    computerUse: {
+      enabled: process.env.SCENEPILOT_CUA !== '0',
+      cdpUrl:
+        process.env.SCENEPILOT_CDP_URL?.trim() ||
+        `http://127.0.0.1:${intEnv('SCENEPILOT_CDP_PORT', 9222)}`,
     },
     dev: options.dev ?? false,
   };

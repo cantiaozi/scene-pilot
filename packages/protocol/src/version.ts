@@ -25,6 +25,9 @@ export type Axis = (typeof AXES)[number];
 export const BRIDGE_DEFAULT_PORT = 8765;
 export const MAX_AGENT_STEPS = 12;
 export const MAX_LLM_CALLS = 8;
+/** Longer budget for browser computer-use loops (each action returns a screenshot). */
+export const MAX_CUA_AGENT_STEPS = 24;
+export const MAX_CUA_LLM_CALLS = 16;
 export const MAX_RETRIES_PER_STEP = 2;
 export const DEFAULT_PAGE_SIZE = 20;
 

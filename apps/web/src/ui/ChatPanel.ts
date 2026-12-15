@@ -47,6 +47,10 @@ const MODE_LABEL: Record<AgentMode, string> = {
   replay: 'Replay',
 };
 
+const EXTRA_TOOL_TITLES: Record<string, string> = {
+  computer_use: '浏览器 computer-use',
+};
+
 export class ChatPanel {
   private readonly options: ChatPanelOptions;
   private readonly messagesEl: HTMLElement;
@@ -277,7 +281,8 @@ export class ChatPanel {
   private createToolCard(event: AgentEvent): void {
     const details = document.createElement('details');
     details.className = 'tool-card running';
-    const title = TOOL_TITLES[event.tool as keyof typeof TOOL_TITLES] ?? '';
+    const title =
+      TOOL_TITLES[event.tool as keyof typeof TOOL_TITLES] ?? EXTRA_TOOL_TITLES[event.tool ?? ''] ?? '';
     details.innerHTML = `
       <summary>
         <span class="tool-index">#${event.step ?? '·'}</span>

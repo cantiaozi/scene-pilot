@@ -1,7 +1,10 @@
 import {
   MAX_AGENT_STEPS,
+  MAX_CUA_AGENT_STEPS,
+  MAX_CUA_LLM_CALLS,
   MAX_LLM_CALLS,
   ToolFailure,
+  errorResult,
   isWriteTool,
   toMcpToolDefinitions,
   toToolError,
@@ -26,10 +29,17 @@ export interface AgentPorts {
   replay?: () => ChatPort;
 }
 
+/** A generic, non-domain tool such as browser computer-use. */
+export interface InternalAgentTool {
+  spec: ChatToolSpec;
+  execute(args: Record<string, unknown>, context: { sessionId?: string }): Promise<ToolResult>;
+}
+
 export interface AgentRunnerOptions {
   runtime: ToolRuntime;
   ports: AgentPorts;
   tracesDir: string;
+  internalTools?: InternalAgentTool[];
   onEvent?: (event: AgentEvent) => void;
   logger?: (message: string) => void;
   maxSteps?: number;
@@ -134,8 +144,9 @@ function formatToolError(error: ToolError): string {
 
 /**
  * Hand-written agent loop (ADR-04): LLM -> tool calls -> tool results -> repeat.
- * Guards: 12 tool steps, 8 LLM calls, 3x duplicate fingerprint, 2 consecutive
- * failures of the same tool, deterministic post-write state verification.
+ * Guards: 12 tool steps / 8 LLM calls, or 24 / 16 when the browser computer-use
+ * tool is available in LLM mode; 3x duplicate fingerprint (5x for computer_use);
+ * 2 consecutive failures of the same tool; deterministic post-write state verification.
  */
 export class AgentRunner {
   private readonly options: AgentRunnerOptions;
@@ -151,8 +162,11 @@ export class AgentRunner {
     const taskId = input.taskId ?? randomUUID();
     const mode: AgentMode = input.mode ?? 'mock';
     const sessionId = input.sessionId;
-    const maxSteps = this.options.maxSteps ?? MAX_AGENT_STEPS;
-    const maxLlmCalls = this.options.maxLlmCalls ?? MAX_LLM_CALLS;
+    const internalTools = this.options.internalTools ?? [];
+    const hasComputerUse = internalTools.some((tool) => tool.spec.name === 'computer_use');
+    const cuaLoop = mode === 'llm' && hasComputerUse;
+    const maxSteps = this.options.maxSteps ?? (cuaLoop ? MAX_CUA_AGENT_STEPS : MAX_AGENT_STEPS);
+    const maxLlmCalls = this.options.maxLlmCalls ?? (cuaLoop ? MAX_CUA_LLM_CALLS : MAX_LLM_CALLS);
     const recorder = new TraceRecorder(this.options.tracesDir, taskId);
 
     const emit = (event: Omit<AgentEvent, 'taskId' | 'at'>): void => {
@@ -198,11 +212,14 @@ export class AgentRunner {
         });
       }
 
-      const tools: ChatToolSpec[] = toMcpToolDefinitions().map((tool) => ({
-        name: tool.name,
-        description: tool.description,
-        parameters: tool.inputSchema,
-      }));
+      const tools: ChatToolSpec[] = [
+        ...toMcpToolDefinitions().map((tool) => ({
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.inputSchema,
+        })),
+        ...internalTools.map((tool) => tool.spec),
+      ];
       const historyMessages = normalizeHistory(input.history);
       const messages: ChatMessage[] = [...historyMessages, { role: 'user', content: input.text }];
       const historyCount = historyMessages.length;
@@ -284,7 +301,8 @@ export class AgentRunner {
           const fingerprint = `${call.name}:${stableStringify(call.arguments)}`;
           fingerprints.push(fingerprint);
           const repeats = fingerprints.filter((item) => item === fingerprint).length;
-          if (repeats >= 3) {
+          const repeatLimit = call.name === 'computer_use' ? 5 : 3;
+          if (repeats >= repeatLimit) {
             status = 'aborted';
             error = {
               code: 'LOOP_DETECTED',
@@ -304,10 +322,32 @@ export class AgentRunner {
             message: `调用 ${call.name}`,
           });
 
-          const result = await this.options.runtime.execute(call.name, call.arguments, {
-            ...(sessionId ? { sessionId } : {}),
-            recorder,
-          });
+          const internal = internalTools.find((tool) => tool.spec.name === call.name);
+          let result: ToolResult;
+          if (internal) {
+            try {
+              result = await internal.execute(call.arguments, {
+                ...(sessionId ? { sessionId } : {}),
+              });
+            } catch (internalError) {
+              result = errorResult(toToolError(internalError), { revision: 0, durationMs: 0 });
+            }
+            recorder.record({
+              ev: 'tool',
+              name: call.name,
+              args: call.arguments,
+              durationMs: result.meta.durationMs,
+              ok: result.ok,
+              revision: result.meta.revision,
+              ...(result.meta.tokensEstimate ? { tokens: result.meta.tokensEstimate } : {}),
+              ...(result.error ? { error: result.error } : {}),
+            });
+          } else {
+            result = await this.options.runtime.execute(call.name, call.arguments, {
+              ...(sessionId ? { sessionId } : {}),
+              recorder,
+            });
+          }
           tokens += result.meta.tokensEstimate;
 
           emit({

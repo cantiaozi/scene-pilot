@@ -13,7 +13,7 @@ assets, or data from any former employer or proprietary codebase.
 | [Vite](https://vite.dev/) | MIT | Web dev server and build (`apps/web`) |
 | [Vitest](https://vitest.dev/) | MIT | Unit tests |
 | [tsx](https://github.com/privatenumber/tsx) | MIT | TypeScript dev runner |
-| [Playwright Core](https://playwright.dev/) | Apache-2.0 | Browser smoke test only (system Chrome, no bundled browser) |
+| [Playwright Core](https://playwright.dev/) | Apache-2.0 | Browser smoke test and browser-scoped computer-use (system Chrome, no bundled browser) |
 
 ## Data
 

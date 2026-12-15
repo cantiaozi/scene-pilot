@@ -149,7 +149,9 @@ export class Viewer {
     this.renderer = renderer;
 
     const radius = Math.max(0.5, boundsRadius(bundle.model.bounds));
-    const camera = new THREE.PerspectiveCamera(45, width / height, radius * 0.01, radius * 200);
+    // Allow computer-use / manual zoom-out far enough to shrink the model to a
+    // few pixels; keep the far plane well beyond the maximum orbit distance.
+    const camera = new THREE.PerspectiveCamera(45, width / height, radius * 0.01, radius * 2000);
     camera.up.set(0, 0, 1);
     camera.layers.enable(1);
     this.camera = camera;
@@ -198,7 +200,7 @@ export class Viewer {
     controls.panSpeed = 0.8;
     controls.screenSpacePanning = true;
     controls.minDistance = radius * 0.15;
-    controls.maxDistance = radius * 30;
+    controls.maxDistance = radius * 500;
     controls.addEventListener('end', this.handleControlsEnd);
     this.controls = controls;
 

@@ -67,7 +67,9 @@ export class TracePanel {
       this.steps.push({
         step: event.step ?? this.steps.length + 1,
         tool: event.tool ?? 'unknown',
-        title: TOOL_TITLES[event.tool as keyof typeof TOOL_TITLES] ?? '',
+        title:
+          TOOL_TITLES[event.tool as keyof typeof TOOL_TITLES] ??
+          (event.tool === 'computer_use' ? '浏览器 computer-use' : ''),
         args: event.args,
         status: 'running',
       });

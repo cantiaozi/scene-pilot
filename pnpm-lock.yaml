@@ -38,6 +38,9 @@ importers:
       ajv-formats:
         specifier: ^3.0.1
         version: 3.0.1(ajv@8.20.0)
+      playwright-core:
+        specifier: ^1.66.0
+        version: 1.66.0
       ws:
         specifier: ^8.23.2
         version: 8.23.2
