@@ -108,6 +108,7 @@ DeepSeek 模式除 12 个 MCP 工具外，还会得到一个内部通用工具 `
 - 动作：`screenshot`、`click`、`double_click`、`right_click`、`move`、`type`、`key`、`scroll`、`drag`、`wait`；
 - 首次必须 `action=screenshot`；坐标 x/y 使用最近一张截图的像素坐标；截图可能是设备像素，宽高以返回 image / screenshot 为准，工具按截图与视口比例换算；`scroll` 支持大 `deltaY`（例如 3000–5000）或 `repeat` 批量滚动，适合大幅缩放；
 - 每次动作后自动返回新截图 + `SceneState` 摘要，模型可以像人一样看界面、点击、输入、滚动、拖拽、修正；
+- 默认在受控页面中注入**合成 AI 光标**（箭头移动 + 点击涟漪），让人能直观看到 computer-use 正在操作哪里；它不是 Windows 系统鼠标指针，`SCENEPILOT_CUA_CURSOR=0` 可关闭；
 - 截图使用 CDP 直连 `Page.captureScreenshot`，而不是 Playwright `page.screenshot`（后者在 Chromium 上会造成约 250ms 的整页合成闪动）；
 - 启用 computer-use 的 DeepSeek 任务有 24 步 / 16 次 LLM 调用预算（普通 domain 任务仍为 12 步 / 8 次）；
 - 通过 Playwright CDP 控制 `pnpm dev` 启动的可控 Chrome，不关闭用户窗口；按 Bridge 会话匹配当前对话页；
@@ -116,6 +117,7 @@ DeepSeek 模式除 12 个 MCP 工具外，还会得到一个内部通用工具 `
 ```dotenv
 SCENEPILOT_CUA=1             # 0 = 关闭 browser computer-use
 SCENEPILOT_CDP_PORT=9222     # pnpm dev 启动的 Chrome 远程调试端口
+SCENEPILOT_CUA_CURSOR=1      # 0 = 不显示合成 AI 光标
 # SCENEPILOT_CDP_URL=http://127.0.0.1:9222  # 复用已有的 CDP 浏览器
 ```
 

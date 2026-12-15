@@ -75,6 +75,8 @@ export const COMPUTER_USE_TOOL: ChatToolSpec = {
 
 export interface ComputerUseOptions {
   cdpUrl: string;
+  /** Show a visible synthetic AI cursor in the page. Defaults to true. */
+  showCursor?: boolean;
   logger?: (message: string) => void;
 }
 
@@ -391,6 +393,7 @@ export class ComputerUse {
     if (action === 'click' || action === 'double_click' || action === 'right_click') {
       const point = requirePoint(args);
       const mapped = this.pointFor(key, viewport, point.x, point.y);
+      await this.showCursor(page, mapped, 'click');
       await page.mouse.click(mapped.x, mapped.y, {
         button: action === 'right_click' ? 'right' : 'left',
         clickCount: action === 'double_click' ? 2 : 1,
@@ -401,6 +404,7 @@ export class ComputerUse {
     if (action === 'move') {
       const point = requirePoint(args);
       const mapped = this.pointFor(key, viewport, point.x, point.y);
+      await this.showCursor(page, mapped, 'move');
       await page.mouse.move(mapped.x, mapped.y);
       return;
     }
@@ -418,10 +422,12 @@ export class ComputerUse {
       const y2 = numberArg(args.y2, 'y2', true) as number;
       const start = this.pointFor(key, viewport, from.x, from.y);
       const end = this.pointFor(key, viewport, x2, y2);
+      await this.showCursor(page, start, 'move');
       await page.mouse.move(start.x, start.y);
       await page.mouse.down();
       await page.mouse.move(end.x, end.y, { steps: 12 });
       await page.mouse.up();
+      await this.showCursor(page, end, 'move');
       return;
     }
 
@@ -436,6 +442,7 @@ export class ComputerUse {
       const point = optionalPoint(args);
       if (point) {
         const mapped = this.pointFor(key, viewport, point.x, point.y);
+        await this.showCursor(page, mapped, 'click');
         await page.mouse.click(mapped.x, mapped.y);
         await page.waitForTimeout(80);
       }
@@ -465,6 +472,7 @@ export class ComputerUse {
       const point = optionalPoint(args);
       if (point) {
         const mapped = this.pointFor(key, viewport, point.x, point.y);
+        await this.showCursor(page, mapped, 'move');
         await page.mouse.move(mapped.x, mapped.y);
       }
       const repeat = Math.min(20, Math.max(1, Math.trunc(numberArg(args.repeat, 'repeat') ?? 1)));
@@ -481,5 +489,81 @@ export class ComputerUse {
     }
 
     throw new ToolFailure('INVALID_ARG', `未知 computer_use action：${action}`, '请使用 screenshot/click 等已列出的动作。');
+  }
+
+  /**
+   * Playwright/CDP mouse events do not move the OS cursor. Draw a small
+   * synthetic AI cursor in the controlled page so humans watching the browser
+   * can see where actions land (and click ripples). It is cosmetic and never
+   * affects the actual input dispatch.
+   */
+  private async showCursor(
+    page: Page,
+    point: { x: number; y: number },
+    kind: 'move' | 'click' = 'move',
+  ): Promise<void> {
+    if (this.options.showCursor === false) return;
+    try {
+      await page.evaluate(
+        ({ x, y, kind: cursorKind }) => {
+          const id = '__scenepilot_cua_cursor';
+          type TimedCursor = HTMLDivElement & { __scenepilotCuaTimer?: number };
+          let el = document.getElementById(id) as TimedCursor | null;
+          if (!el) {
+            el = document.createElement('div') as TimedCursor;
+            el.id = id;
+            el.setAttribute('aria-hidden', 'true');
+            el.setAttribute('data-cua-cursor', 'true');
+            el.style.cssText = [
+              'position:fixed',
+              'left:0',
+              'top:0',
+              'width:24px',
+              'height:28px',
+              'pointer-events:none',
+              'z-index:2147483647',
+              'opacity:0',
+              'transition:opacity 160ms ease',
+              'will-change:transform,opacity',
+              'filter:drop-shadow(0 2px 3px rgba(15,23,42,.45)) drop-shadow(0 0 5px rgba(34,211,238,.75))',
+            ].join(';');
+            el.innerHTML = `
+              <svg width="24" height="28" viewBox="0 0 24 28" style="display:block">
+                <path d="M4 2 L4 20 L9.4 15.4 L13.4 23.2 L16.2 21.8 L12.2 14 L19.6 13.4 Z"
+                  fill="#f8fafc" stroke="#0f172a" stroke-width="1.6" stroke-linejoin="round"/>
+              </svg>
+              <div data-cua-ring="true" style="position:absolute;left:4px;top:2px;width:10px;height:10px;margin:-5px;border:2px solid rgba(34,211,238,.95);border-radius:50%;pointer-events:none"></div>`;
+            document.documentElement.appendChild(el);
+            el.style.transform = `translate(${x - 4}px, ${y - 2}px)`;
+            const created = el;
+            requestAnimationFrame(() => {
+              created.style.transition = 'opacity 160ms ease, transform 95ms cubic-bezier(.2,.7,.2,1)';
+              created.style.opacity = '1';
+            });
+          } else {
+            el.style.opacity = '1';
+            el.style.transform = `translate(${x - 4}px, ${y - 2}px)`;
+          }
+          if (cursorKind === 'click') {
+            const ring = el.querySelector('[data-cua-ring="true"]') as HTMLElement | null;
+            ring?.animate(
+              [
+                { transform: 'scale(.35)', opacity: 0.95 },
+                { transform: 'scale(2.7)', opacity: 0 },
+              ],
+              { duration: 420, easing: 'ease-out' },
+            );
+          }
+          if (el.__scenepilotCuaTimer) window.clearTimeout(el.__scenepilotCuaTimer);
+          el.__scenepilotCuaTimer = window.setTimeout(() => {
+            const current = document.getElementById(id) as TimedCursor | null;
+            if (current) current.style.opacity = '0';
+          }, 8000);
+        },
+        { x: point.x, y: point.y, kind },
+      );
+    } catch {
+      // Cursor overlay is cosmetic; never fail the actual CUA action because of it.
+    }
   }
 }

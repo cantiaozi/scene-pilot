@@ -70,6 +70,7 @@ async function main(): Promise<void> {
   if (config.computerUse.enabled) {
     const computerUse = new ComputerUse({
       cdpUrl: config.computerUse.cdpUrl,
+      showCursor: config.computerUse.showCursor,
       logger: (message) => console.error(`[computer-use] ${message}`),
     });
     internalTools.push({
