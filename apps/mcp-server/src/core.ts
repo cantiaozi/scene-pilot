@@ -1,6 +1,11 @@
 export { ToolRuntime, type ToolRuntimeOptions } from './tools/pipeline.js';
 export { AgentRunner, type AgentPorts, type AgentRunnerOptions, type AgentRunInput, type InternalAgentTool } from './agent/loop.js';
-export { ComputerUse, COMPUTER_USE_TOOL, COMPUTER_USE_TOOL_NAME, pngSize } from './agent/computerUse.js';
+export {
+  ComputerUse,
+  COMPUTER_USE_TOOL,
+  COMPUTER_USE_TOOL_NAME,
+  type ComputerUseOptions,
+} from './agent/computerUse.js';
 export { MockPort, createMockPort } from './agent/mock.js';
 export { DeepSeekPort } from './agent/deepseek.js';
 export { ReplayPort, createReplayPort } from './agent/replay.js';

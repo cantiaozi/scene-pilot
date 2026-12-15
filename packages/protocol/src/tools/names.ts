@@ -75,6 +75,7 @@ export const INTERNAL_OPS = [
   '__capture',
   '__await_frame',
   '__pick',
+  '__cua',
   '__chat',
   '__ping',
 ] as const;

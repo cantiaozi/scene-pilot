@@ -50,11 +50,6 @@ async function main(): Promise<void> {
       if (!hasReplayTrace(config.tracesDir)) {
         hints.push('Replay 暂无轨迹：完成一次任务后即可回放。');
       }
-      if (llmAvailable && config.computerUse.enabled) {
-        hints.push(
-          `DeepSeek 的 computer_use 通过 CDP 控制浏览器；Chrome/Edge 136+ 要求独立 user-data-dir，普通 Chrome 标签页没有 CDP 端点，无法被控制。请使用 pnpm dev 打开的可控窗口（CDP ${config.computerUse.cdpUrl}），或设置 SCENEPILOT_CDP_URL 指向自己启动的调试浏览器；不需要该功能可在 .env 设置 SCENEPILOT_CUA=0。`,
-        );
-      }
       return hints;
     },
   });
@@ -69,7 +64,7 @@ async function main(): Promise<void> {
   const internalTools: InternalAgentTool[] = [];
   if (config.computerUse.enabled) {
     const computerUse = new ComputerUse({
-      cdpUrl: config.computerUse.cdpUrl,
+      bridge,
       showCursor: config.computerUse.showCursor,
       logger: (message) => console.error(`[computer-use] ${message}`),
     });

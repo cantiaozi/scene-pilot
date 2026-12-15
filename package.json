@@ -11,7 +11,6 @@
   },
   "scripts": {
     "dev": "node scripts/dev.mjs",
-    "cua:browser": "node scripts/cua-browser.mjs",
     "build": "pnpm build:libs && pnpm build:web",
     "build:libs": "tsc -b packages/protocol packages/viewer apps/mcp-server",
     "build:web": "vite build --config apps/web/vite.config.ts",

@@ -13,6 +13,7 @@ import {
 } from '@scenepilot/protocol';
 import { nextFrames, type Viewer } from '@scenepilot/viewer';
 import type { SceneStore } from '../store/sceneStore.js';
+import { createComputerOps } from './computerOps.js';
 
 export interface SceneOpContext {
   viewer: Viewer;
@@ -80,6 +81,7 @@ function captureImage(result: { data: string; width: number; height: number }): 
  */
 export function createSceneOps(context: SceneOpContext) {
   const { viewer, store } = context;
+  const computerOps = createComputerOps({ viewer, store });
 
   return async (op: string, rawArgs: unknown): Promise<unknown> => {
     const args = asRecord(rawArgs);
@@ -88,6 +90,9 @@ export function createSceneOps(context: SceneOpContext) {
     switch (op) {
       case '__ping':
         return { pong: true, at: Date.now() };
+
+      case '__cua':
+        return computerOps(args);
 
       case '__snapshot':
         return { state: structuredClone(state), digest: toDigest(state) };

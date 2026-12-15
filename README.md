@@ -70,7 +70,7 @@ pnpm dev
 2. 启动 `tsc -b --watch`（协议与渲染库热构建）；
 3. 启动 Vite（`http://127.0.0.1:5173`）；
 4. 启动 WebSocket Bridge + Agent（`ws://127.0.0.1:8765`，只绑回环）；
-5. 打开带本地 token 的浏览器地址；默认启动一个独立的可远程调试 Chrome/Edge，供 browser computer-use 使用（`SCENEPILOT_CUA=0` 可关闭）。
+5. 打开带本地 token 的浏览器地址（普通 Chrome/Edge 即可；browser computer-use 在页面内执行，无需扩展或专用窗口）。
 
 终端会打印类似：
 
@@ -109,51 +109,31 @@ DeepSeek 模式除 12 个 MCP 工具外，还会得到一个内部通用工具 `
 - 首次必须 `action=screenshot`；坐标 x/y 使用最近一张截图的像素坐标；截图可能是设备像素，宽高以返回 image / screenshot 为准，工具按截图与视口比例换算；`scroll` 支持大 `deltaY`（例如 3000–5000）或 `repeat` 批量滚动，适合大幅缩放；
 - 每次动作后自动返回新截图 + `SceneState` 摘要，模型可以像人一样看界面、点击、输入、滚动、拖拽、修正；
 - 默认在受控页面中注入**合成 AI 光标**（箭头移动 + 点击涟漪），让人能直观看到 computer-use 正在操作哪里；它不是 Windows 系统鼠标指针，`SCENEPILOT_CUA_CURSOR=0` 可关闭；
-- 截图使用 CDP 直连 `Page.captureScreenshot`，而不是 Playwright `page.screenshot`（后者在 Chromium 上会造成约 250ms 的整页合成闪动）；
+- 截图由页面内用 html2canvas 合成 UI，并把 `viewer.capturePng` 的 3D 画面替换回对应的 canvas 位置；不依赖 CDP 或浏览器扩展；
 - 启用 computer-use 的 DeepSeek 任务有 24 步 / 16 次 LLM 调用预算（普通 domain 任务仍为 12 步 / 8 次）；
-- 通过 Playwright CDP 控制 `pnpm dev` 启动的可控 Chrome，不关闭用户窗口；按 Bridge 会话匹配当前对话页；
+- 动作由服务端通过 Bridge WebSocket 下发给**发起对话的那个页面**（按 `sessionId` 路由），在页面内用 DOM 事件/滚动/指针拖拽执行；普通标签页即可使用；
 - 仅限浏览器页面内，不是 OS 级桌面控制；外部 MCP 客户端仍只看到 12 个 domain tools。
 
 ```dotenv
 SCENEPILOT_CUA=1             # 0 = 关闭 browser computer-use
-SCENEPILOT_CDP_PORT=9222     # pnpm dev 启动的 Chrome 远程调试端口
 SCENEPILOT_CUA_CURSOR=1      # 0 = 不显示合成 AI 光标
-# SCENEPILOT_CDP_URL=http://127.0.0.1:9222  # 复用已有的 CDP 浏览器
 ```
 
 ![DeepSeek browser computer-use](screenshots/cua-chat.png)
 
 > computer-use 只依赖页面截图与通用鼠标键盘，模型仍可能出现坐标误点或漏看隐藏状态；当前未做逐动作人工确认，生产使用前应加白名单/确认策略。
 
-**常见错误：`BRIDGE_UNAVAILABLE: ECONNREFUSED 127.0.0.1:9222`**
+**常见错误：`BRIDGE_UNAVAILABLE`（连接失败 / 超时）**
 
-普通 Chrome 标签页没有远程调试端口，不能被 `computer_use` 控制。原因：
+`computer_use` 的动作通过 Bridge WebSocket 下发到**发起对话的那个页面**，并在页面内执行。出现连接失败通常意味着：
 
-- `computer_use` 通过 Chrome DevTools Protocol（CDP）的 HTTP/WebSocket 端点发送 `Page.captureScreenshot` / `Input.*`。CDP 端点只在浏览器**启动时**带 `--remote-debugging-port` 或 `--remote-debugging-pipe` 才会创建；普通启动的 Chrome/Edge 没有这个端点，外部程序无法给已经运行的标签页事后“打开”它。
-- Chrome/Edge 136+ 出于安全限制，**默认用户数据目录不允许远程调试**，必须搭配非默认的 `--user-data-dir`。所以 `pnpm dev` 会启动一个独立 profile（`.tmp/cua-chrome-profile`）的可控窗口，它不能接管你日常 Chrome 里的标签页。见 [Chrome 远程调试安全变更](https://developer.chrome.com/blog/remote-debugging-port)。
-- Bridge 支持多页面会话（每个页面有独立 `sessionId`，默认上限 16 个），但 `computer_use` 仍会按当前对话页的 `sessionId` 在 CDP 浏览器里找页面。普通标签页里的对话在 CDP 浏览器里不存在，即使 CDP 端口可用也找不到。
+- 页面没有连上 Bridge（未使用带 token 的地址打开，或 Bridge 已重启）；
+- 页面被关闭/刷新，`sessionId` 已失效；
+- 模型发起动作后 20 秒（screenshot 30 秒）内页面没有响应。
 
-解决方式（按推荐顺序）：
+处理方式：刷新当前标签页、确认顶栏显示“Bridge 已连接”，再重试；不需要 computer-use 时在 `.env` 设 `SCENEPILOT_CUA=0`，12 个领域工具照常可用。
 
-1. 使用 `pnpm dev` **打开的那个专用 Chrome/Edge 窗口**，并在该窗口里发起对话；普通 Chrome 里的 ScenePilot 标签页可以保留并使用自己的会话，但它的对话不会被 `computer_use` 控制；
-2. 如果专用窗口被关闭，运行 `pnpm cua:browser` 重新打开；
-3. 使用自己的可远程调试浏览器（必须是独立 profile）：先启动下面这个 Chrome，再启动 `pnpm dev`，并设置 `SCENEPILOT_CDP_URL`：
-
-   ```powershell
-   & "C:\Program Files\Google\Chrome\Application\chrome.exe" `
-     --remote-debugging-port=9222 `
-     --remote-debugging-address=127.0.0.1 `
-     --user-data-dir="$env:USERPROFILE\chrome-cua-profile" `
-     --no-first-run --no-default-browser-check
-   ```
-
-   ```dotenv
-   SCENEPILOT_CDP_URL=http://127.0.0.1:9222
-   ```
-
-   不要指向默认的 `%LOCALAPPDATA%\Google\Chrome\User Data`（136+ 会被忽略）；需要书签/扩展可在新 profile 里登录 Chrome 同步或重新安装。任何位于该 CDP 浏览器里的 ScenePilot 标签页都可被控制，不一定必须是 `--app` 窗口，但必须是当前持有 Bridge 会话的那个页面；
-4. 不需要 browser computer-use 时，在 `.env` 设 `SCENEPILOT_CUA=0`；12 个领域工具不依赖 CDP，普通标签页照常使用；
-5. 如果必须控制**默认 Chrome 里已经打开的当前标签页**，只能通过浏览器扩展（`chrome.debugger` / `chrome.tabs` 等）桥接；当前项目未内置该扩展。企业策略 `RemoteDebuggingAllowed` 可在受管设备上放开默认 profile 的远程调试，但会削弱浏览器安全性，不建议作为日常方案。
+说明：这是**页面内**操作，不是 OS 级桌面控制；浏览器要求“真实用户手势”的 API（下载、全屏、剪贴板、getDisplayMedia 等）无法通过合成事件触发。`drag` 对依赖 pointer capture 的控件（three.js OrbitControls）做了临时兼容处理。
 
 实测（真实 `deepseek-flash`）：模型在 DeepSeek 模式调用 `computer_use(screenshot)`，再按截图像素坐标点击界面并查看新截图，工具卡片与执行轨迹均正常显示，最终按实际画面/状态回答；无需额外的「语义 UI」工具。
 
@@ -264,8 +244,7 @@ validate → preflight(BRIDGE_UNAVAILABLE 立即返回)
 
 | 命令 | 说明 |
 | --- | --- |
-| `pnpm dev` | 一条命令启动全部（Vite + Bridge + Agent + watch），并打开可控 Chrome |
-| `pnpm cua:browser` | 重新打开 computer-use 专用 Chrome 窗口（不重启 dev） |
+| `pnpm dev` | 一条命令启动全部（Vite + Bridge + Agent + watch），并打开浏览器 |
 | `pnpm build` | 构建库与 Web 静态产物 |
 | `pnpm typecheck` | 全仓 TypeScript 检查 |
 | `pnpm lint` | IP 合规 + 架构依赖检查 |
@@ -407,7 +386,7 @@ P0 明确做了取舍，避免把“未实现”伪装成“已完成”：
 - **拾取**：GPU ID pass 负责实体级拾取（离屏 ID RT + readPixels），命中后只对命中的 mesh 做一次局部 raycast 得到面号与世界坐标；没有对整个场景做 raycast。
 - **截图**：通过临时调整 renderer 尺寸 + `drawImage` 输出，避免 `preserveDrawingBuffer` 的性能代价，支持 2K 导出；未使用离屏 RT 回读。
 - **多视图**：竖版 tile 会额外拉远相机避免水平裁切，构图不是严格的正交三视图。
-- **computer-use**：browser-scoped，通过 Playwright CDP 控制 `pnpm dev` 启动的可控 Chrome；依赖远程调试端口，不是 OS 级桌面控制。外部 MCP 客户端不暴露 `computer_use`。当前没有逐动作人工确认/控件白名单，真实 DeepSeek 仍可能误点坐标或漏看隐藏状态；生产使用前应补安全确认。
+- **computer-use**：browser-scoped，动作经 Bridge WebSocket 在页面内执行（DOM 事件 / 指针拖拽 / html2canvas 截图），不需要浏览器扩展、CDP 远程调试端口或专用窗口，普通标签页即可使用；不是 OS 级桌面控制。外部 MCP 客户端不暴露 `computer_use`。当前没有逐动作人工确认/控件白名单，真实 DeepSeek 仍可能误点坐标或漏看隐藏状态；生产使用前应补安全确认。
 - **P1 未做**：等值线、时间帧、LoD、标注、视图存 URL、撤销工具；未做多模型适配层（按要求只接 DeepSeek）。
 - **性能**：合成算例约 1.1 万三角面；50 万/500 万面目标需要真实数据与 LoD，尚未验证。
 

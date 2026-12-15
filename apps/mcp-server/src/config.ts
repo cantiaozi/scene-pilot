@@ -12,7 +12,6 @@ export interface DeepSeekConfig {
 
 export interface ComputerUseConfig {
   enabled: boolean;
-  cdpUrl: string;
   showCursor: boolean;
 }
 
@@ -119,9 +118,6 @@ export function loadConfig(options: LoadConfigOptions = {}): ServerConfig {
     },
     computerUse: {
       enabled: process.env.SCENEPILOT_CUA !== '0',
-      cdpUrl:
-        process.env.SCENEPILOT_CDP_URL?.trim() ||
-        `http://127.0.0.1:${intEnv('SCENEPILOT_CDP_PORT', 9222)}`,
       showCursor: process.env.SCENEPILOT_CUA_CURSOR !== '0',
     },
     dev: options.dev ?? false,
