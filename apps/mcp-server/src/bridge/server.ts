@@ -29,6 +29,8 @@ export interface BridgeModes {
 }
 
 export interface BridgeServerOptions {
+  /** Bind interface; defaults to 127.0.0.1. Use 0.0.0.0 only behind a trusted network/proxy. */
+  host?: string;
   port: number;
   token: string;
   webUrl: string;
@@ -61,8 +63,8 @@ const HEARTBEAT_INTERVAL_MS = 30_000;
 const HEARTBEAT_TIMEOUT_MS = 90_000;
 
 /**
- * Local WebSocket bridge (ADR-02): browsers connect to 127.0.0.1 only, first
- * frame must carry the server-generated token. Server sends tool requests;
+ * Local WebSocket bridge (ADR-02): by default binds 127.0.0.1, first frame must
+ * carry the server-generated token. Server sends tool requests;
  * browser replies; agent events are pushed in the opposite direction.
  *
  * Multiple pages may be connected at once (one session per page). Tool calls
@@ -73,6 +75,7 @@ const HEARTBEAT_TIMEOUT_MS = 90_000;
 export class BridgeServer implements BridgePort {
   private readonly options: BridgeServerOptions;
   private readonly logger: Logger;
+  private readonly host: string;
   private readonly maxSessions: number;
   private wss: WebSocketServer | null = null;
   private clients = new Map<string, ClientSession>();
@@ -82,6 +85,7 @@ export class BridgeServer implements BridgePort {
   constructor(options: BridgeServerOptions) {
     this.options = options;
     this.logger = options.logger ?? ((message) => console.error(`[bridge] ${message}`));
+    this.host = options.host?.trim() || '127.0.0.1';
     this.maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
   }
 
@@ -103,7 +107,7 @@ export class BridgeServer implements BridgePort {
   async start(): Promise<{ port: number; url: string }> {
     if (this.wss) throw new Error('Bridge already started');
     const wss = new WebSocketServer({
-      host: '127.0.0.1',
+      host: this.host,
       port: this.options.port,
       maxPayload: 32 * 1024 * 1024,
       perMessageDeflate: false,
@@ -129,8 +133,9 @@ export class BridgeServer implements BridgePort {
     this.heartbeat = setInterval(() => this.sweepSessions(), HEARTBEAT_INTERVAL_MS);
     this.heartbeat.unref();
 
-    this.logger(`listening on ws://127.0.0.1:${actualPort}`);
-    return { port: actualPort, url: `ws://127.0.0.1:${actualPort}` };
+    const displayHost = this.host === '0.0.0.0' || this.host === '::' ? '127.0.0.1' : this.host;
+    this.logger(`listening on ws://${this.host}:${actualPort}`);
+    return { port: actualPort, url: `ws://${displayHost}:${actualPort}` };
   }
 
   async stop(): Promise<void> {

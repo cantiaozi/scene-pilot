@@ -12,13 +12,22 @@ import type { ChatReply } from '@scenepilot/protocol';
 import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-function parseArgs(argv: string[]): { dev: boolean; forceStdio: boolean; port?: number; token?: string } {
+interface ParsedArgs {
+  dev: boolean;
+  forceStdio: boolean;
+  noStdio: boolean;
+  port?: number;
+  token?: string;
+}
+
+function parseArgs(argv: string[]): ParsedArgs {
   const args = new Set(argv);
   const portArg = argv.find((arg) => arg.startsWith('--port='));
   const tokenArg = argv.find((arg) => arg.startsWith('--token='));
-  const result: { dev: boolean; forceStdio: boolean; port?: number; token?: string } = {
+  const result: ParsedArgs = {
     dev: args.has('--dev'),
     forceStdio: args.has('--stdio'),
+    noStdio: args.has('--no-stdio'),
   };
   if (portArg) {
     const port = Number.parseInt(portArg.slice('--port='.length), 10);
@@ -34,7 +43,9 @@ async function main(): Promise<void> {
   const llmAvailable = Boolean(config.deepseek.apiKey);
 
   const bridge = new BridgeServer({
+    host: config.bridgeHost,
     port: config.bridgePort,
+    maxSessions: config.maxSessions,
     token: config.token,
     webUrl: config.webUrl,
     modes: () => ({
@@ -154,11 +165,11 @@ async function main(): Promise<void> {
     })}`,
   );
 
-  const startStdio = !args.dev && (args.forceStdio || process.stdin.isTTY !== true);
+  const startStdio = !args.noStdio && !args.dev && (args.forceStdio || process.stdin.isTTY !== true);
   if (startStdio) {
     await startMcpStdio(runtime);
     console.error('[mcp] stdio transport ready');
-  } else if (!args.dev) {
+  } else if (!args.dev && !args.noStdio) {
     console.error('[mcp] stdin is a TTY: MCP stdio transport skipped. Use --stdio to force it.');
   }
 

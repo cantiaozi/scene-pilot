@@ -17,7 +17,11 @@ export interface ComputerUseConfig {
 
 export interface ServerConfig {
   projectRoot: string;
+  /** Interface the WebSocket Bridge binds to. Keep 127.0.0.1 behind a reverse proxy. */
+  bridgeHost: string;
   bridgePort: number;
+  /** Max simultaneously connected browser pages (one session per page). */
+  maxSessions: number;
   token: string;
   webUrl: string;
   tracesDir: string;
@@ -102,7 +106,9 @@ export function loadConfig(options: LoadConfigOptions = {}): ServerConfig {
 
   return {
     projectRoot,
+    bridgeHost: process.env.SCENEPILOT_BRIDGE_HOST?.trim() || '127.0.0.1',
     bridgePort: options.port ?? intEnv('SCENEPILOT_BRIDGE_PORT', 8765),
+    maxSessions: Math.max(1, intEnv('SCENEPILOT_MAX_SESSIONS', 16)),
     token,
     webUrl: process.env.SCENEPILOT_WEB_URL ?? 'http://localhost:5173',
     tracesDir,

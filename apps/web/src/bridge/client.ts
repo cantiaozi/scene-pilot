@@ -12,6 +12,7 @@ import {
   type HelloAckPayload,
   type ToolError,
 } from '@scenepilot/protocol';
+import { DEV_BRIDGE_URL, resolveBridgeUrlFor } from './url.js';
 
 export class BridgeToolError extends Error {
   readonly toolError: ToolError;
@@ -41,12 +42,16 @@ interface PendingRequest {
   timer: number;
 }
 
-const DEFAULT_WS_URL = 'ws://127.0.0.1:8765';
+const DEFAULT_WS_URL = DEV_BRIDGE_URL;
 const MAX_RECONNECT_ATTEMPTS = 5;
 
 export function resolveBridgeUrl(): string {
-  const params = new URLSearchParams(window.location.search);
-  return params.get('ws') ?? DEFAULT_WS_URL;
+  return resolveBridgeUrlFor({
+    search: window.location.search,
+    isDev: import.meta.env.DEV,
+    protocol: window.location.protocol,
+    host: window.location.host,
+  });
 }
 
 export class BridgeClient {
