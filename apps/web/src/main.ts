@@ -57,7 +57,7 @@ const MODE_TITLES: Record<AgentMode, string> = {
   replay: '回放最近一次执行轨迹',
 };
 
-function readToken(): string {
+async function readToken(): Promise<string> {
   const params = new URLSearchParams(window.location.search);
   const fromUrl = params.get('token');
   if (fromUrl) {
@@ -67,7 +67,22 @@ function readToken(): string {
     window.history.replaceState({}, '', `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`);
     return fromUrl;
   }
-  return sessionStorage.getItem('scenepilot.token') ?? '';
+  const stored = sessionStorage.getItem('scenepilot.token');
+  if (stored) return stored;
+  // Production deployments can serve a /config.json next to index.html so the
+  // page keeps working from a clean URL (`/` instead of `/?token=...`).
+  try {
+    const response = await fetch('/config.json', { cache: 'no-store' });
+    if (response.ok) {
+      const body = (await response.json()) as unknown;
+      const token =
+        typeof body === 'object' && body !== null ? (body as { token?: unknown }).token : undefined;
+      if (typeof token === 'string' && token.trim()) return token.trim();
+    }
+  } catch {
+    // No deployment token file available (e.g. local dev): fall through.
+  }
+  return '';
 }
 
 async function boot(): Promise<void> {
@@ -77,7 +92,7 @@ async function boot(): Promise<void> {
   const toastRoot = document.getElementById('toast-root');
   if (toastRoot) initToastRoot(toastRoot);
 
-  const token = readToken();
+  const token = await readToken();
   const wsUrl = resolveBridgeUrl();
   let mode: AgentMode = 'mock';
   let llmAvailable = false;
@@ -402,7 +417,9 @@ async function boot(): Promise<void> {
 
   if (!token) {
     updateBridgeStatus('error', '缺少 token');
-    showConnectionCard('缺少 Bridge token。请运行 pnpm dev，并打开终端打印的带 token 地址。');
+    showConnectionCard(
+      '缺少 Bridge token。本地开发请打开终端打印的带 token 地址；线上部署请在站点根目录提供 /config.json。',
+    );
   } else {
     bridge = new BridgeClient({
       token,
