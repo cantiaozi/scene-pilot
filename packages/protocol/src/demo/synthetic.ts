@@ -1,4 +1,4 @@
-import type { Bounds, Entity, EntityId, FieldMeta, SceneState, Vec3 } from '../state/types.js';
+import type { Bounds, Entity, FieldMeta, SceneState, Vec3 } from '../state/types.js';
 import { createInitialState } from '../state/initial.js';
 import { clamp, unionBounds } from '../state/vectors.js';
 
@@ -69,20 +69,6 @@ export const SYNTHETIC_FIELDS: FieldMeta[] = [
     description: '温度',
   },
 ];
-
-/** Natural-language aliases used by Mock mode to resolve entities deterministically. */
-export const SYNTHETIC_ENTITY_ALIASES: Record<EntityId, string[]> = {
-  e_fuselage: ['fuselage', 'body', '机身', '机体', '机身主体'],
-  e_wing_left: ['wingleft', 'wing', 'leftwing', '机翼', '左翼', '左机翼'],
-  e_wing_right: ['wingright', 'wing', 'rightwing', '机翼', '右翼', '右机翼'],
-  e_tail: ['tail', '尾翼', '尾段', '垂尾'],
-};
-
-export const SYNTHETIC_FIELD_ALIASES: Record<string, string[]> = {
-  PressureCoefficient: ['pressure', 'cp', '压力', '压力系数', '压强'],
-  Velocity: ['velocity', 'speed', '速度', '流速'],
-  Temperature: ['temperature', 'temp', '温度'],
-};
 
 function isWing(entityId: string): boolean {
   return entityId === 'e_wing_left' || entityId === 'e_wing_right';
@@ -170,19 +156,4 @@ export function syntheticStreamlinePositions(lineCount = 10, segments = 48): Flo
     }
   }
   return new Float32Array(positions);
-}
-
-export function resolveEntityAlias(state: SceneState, text: string): EntityId[] {
-  const lower = text.toLowerCase();
-  const matches: EntityId[] = [];
-  for (const entity of Object.values(state.entities)) {
-    const aliases = SYNTHETIC_ENTITY_ALIASES[entity.id] ?? [];
-    if (
-      entity.name.toLowerCase().includes(lower) ||
-      aliases.some((alias) => lower.includes(alias.toLowerCase()))
-    ) {
-      matches.push(entity.id);
-    }
-  }
-  return matches;
 }

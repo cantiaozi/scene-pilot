@@ -1,7 +1,6 @@
 import './styles.css';
 import {
   createInitialState,
-  type AgentMode,
   type CameraPreset,
   type PickResult,
   type SceneState,
@@ -41,8 +40,6 @@ declare global {
       bridge: BridgeClient | null;
       chat: ChatPanel;
       trace: TracePanel;
-      mode: AgentMode;
-      setMode: (mode: AgentMode) => void;
       send: (text: string) => Promise<void>;
       capture: (options?: { width?: number; height?: number; views?: CameraPreset[] }) => Promise<PngCapture>;
       screenshot: () => Promise<void>;
@@ -50,12 +47,6 @@ declare global {
     };
   }
 }
-
-const MODE_TITLES: Record<AgentMode, string> = {
-  mock: '规则解析，无需 API Key',
-  llm: 'DeepSeek 多模态 function calling（可看图）',
-  replay: '回放最近一次执行轨迹',
-};
 
 async function readToken(): Promise<string> {
   const params = new URLSearchParams(window.location.search);
@@ -94,9 +85,6 @@ async function boot(): Promise<void> {
 
   const token = await readToken();
   const wsUrl = resolveBridgeUrl();
-  let mode: AgentMode = 'mock';
-  let llmAvailable = false;
-  let replayAvailable = false;
   let helloApplied = false;
   let bridge: BridgeClient | null = null;
   let store: SceneStore | null = null;
@@ -160,26 +148,20 @@ async function boot(): Promise<void> {
   });
   sceneTree = tree;
   const chat = new ChatPanel(refs.chatHost, {
-    send: (text, requestedMode, history) => {
+    send: (text, history) => {
       if (!bridge) {
         return Promise.reject(
           new BridgeToolError({ code: 'BRIDGE_UNAVAILABLE', message: 'Bridge 尚未初始化' }),
         );
       }
-      return bridge.chat(text, requestedMode, history);
+      return bridge.chat(text, history);
     },
-    getMode: () => mode,
     isConnected: () => bridge?.getStatus() === 'connected',
     onTaskStart: (text) => trace.beginTask(text),
     onTaskEnd: (reply) => {
-      if (reply?.traceFile) {
-        replayAvailable = true;
-        applyModeAvailability();
-      }
       if (reply) trace.finish(reply);
     },
   });
-  chat.setMode(mode);
   new Toolbar(refs.toolbarHost, {
     setPreset: (preset) => {
       void applyPreset(preset);
@@ -198,46 +180,6 @@ async function boot(): Promise<void> {
   });
   tree.render(initialState);
   updateLegend(initialState);
-
-  const modeButtons = Array.from(
-    refs.modeSwitch.querySelectorAll<HTMLButtonElement>('button[data-mode]'),
-  );
-  const applyModeAvailability = (): void => {
-    modeButtons.forEach((button) => {
-      const value = button.dataset.mode as AgentMode;
-      const available = value === 'mock' || (value === 'llm' ? llmAvailable : replayAvailable);
-      button.classList.toggle('unavailable', !available);
-      button.title = available
-        ? MODE_TITLES[value]
-        : value === 'llm'
-          ? 'DeepSeek 不可用：请在 .env 配置 DEEPSEEK_API_KEY 后重启'
-          : 'Replay 不可用：先跑一次任务生成轨迹';
-    });
-  };
-
-  const setMode = (next: AgentMode, notify = true): void => {
-    if (next === 'llm' && !llmAvailable) {
-      if (notify) showToast('DeepSeek 不可用：请在 .env 设置 DEEPSEEK_API_KEY 后重启 pnpm dev', 'warning');
-      return;
-    }
-    if (next === 'replay' && !replayAvailable) {
-      if (notify) showToast('Replay 暂无轨迹：先跑一次任务，再切换到 Replay', 'warning');
-      return;
-    }
-    mode = next;
-    localStorage.setItem('scenepilot.mode', next);
-    chat.setMode(next);
-    modeButtons.forEach((button) => button.classList.toggle('active', button.dataset.mode === next));
-    if (notify) showToast(`已切换到 ${next === 'llm' ? 'DeepSeek' : next === 'replay' ? 'Replay' : 'Mock'} 模式`, 'info');
-  };
-
-  modeButtons.forEach((button) => {
-    button.addEventListener('click', () => {
-      setMode((button.dataset.mode as AgentMode) ?? 'mock');
-    });
-  });
-  applyModeAvailability();
-  setMode('mock', false);
 
   function updateStats(stats: ViewerStats): void {
     refs.statFps.textContent = String(stats.fps);
@@ -375,23 +317,12 @@ async function boot(): Promise<void> {
   }
 
   function applyHello(hello: HelloAckPayload): void {
-    llmAvailable = hello.modes.llm;
-    replayAvailable = hello.modes.replay;
-    applyModeAvailability();
-
     if (!helloApplied) {
       helloApplied = true;
-      const preferred = localStorage.getItem('scenepilot.mode') as AgentMode | null;
-      if (preferred === 'llm' && llmAvailable) setMode('llm', false);
-      else if (preferred === 'replay' && replayAvailable) setMode('replay', false);
-      else setMode('mock', false);
-      if (llmAvailable) {
-        chat.addNotice('DeepSeek 已就绪：可在顶栏切换 Mock / DeepSeek。', 'info');
-      } else {
-        chat.addNotice('未检测到 DEEPSEEK_API_KEY，当前可用 Mock 模式（离线、稳定、可复现）。', 'info');
-      }
       if (hello.hints?.length) {
-        for (const hint of hello.hints) chat.addNotice(hint, 'info');
+        for (const hint of hello.hints) chat.addNotice(hint, 'warning');
+      } else {
+        chat.addNotice('DeepSeek 已就绪。', 'info');
       }
     }
   }
@@ -442,10 +373,6 @@ async function boot(): Promise<void> {
     bridge,
     chat,
     trace,
-    get mode() {
-      return mode;
-    },
-    setMode,
     send: (text: string) => chat.submit(text),
     capture: (options) => viewer.capturePng(options ?? { width: 1280, height: 960 }),
     screenshot: screenshotDownload,

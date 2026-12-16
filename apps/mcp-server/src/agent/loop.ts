@@ -9,7 +9,6 @@ import {
   toMcpToolDefinitions,
   toToolError,
   type AgentEvent,
-  type AgentMode,
   type AgentTaskStatus,
   type ChatHistoryTurn,
   type ChatReply,
@@ -24,9 +23,8 @@ import { verifyToolResult } from './verify.js';
 import type { ChatMessage, ChatPort, ChatRequest, ChatToolSpec, ChatResponse } from './types.js';
 
 export interface AgentPorts {
-  mock: () => ChatPort;
+  /** DeepSeek chat port factory; omitted when DEEPSEEK_API_KEY is not configured. */
   llm?: () => ChatPort;
-  replay?: () => ChatPort;
 }
 
 /** A generic, non-domain tool such as browser computer-use. */
@@ -48,7 +46,6 @@ export interface AgentRunnerOptions {
 
 export interface AgentRunInput {
   text: string;
-  mode?: AgentMode;
   taskId?: string;
   /** Browser session that initiated the task; tool calls are routed back to it. */
   sessionId?: string;
@@ -145,7 +142,7 @@ function formatToolError(error: ToolError): string {
 /**
  * Hand-written agent loop (ADR-04): LLM -> tool calls -> tool results -> repeat.
  * Guards: 12 tool steps / 8 LLM calls, or 24 / 16 when the browser computer-use
- * tool is available in LLM mode; 3x duplicate fingerprint (5x for computer_use);
+ * tool is available; 3x duplicate fingerprint (5x for computer_use);
  * 2 consecutive failures of the same tool; deterministic post-write state verification.
  */
 export class AgentRunner {
@@ -160,11 +157,10 @@ export class AgentRunner {
   async run(input: AgentRunInput): Promise<ChatReply> {
     const started = Date.now();
     const taskId = input.taskId ?? randomUUID();
-    const mode: AgentMode = input.mode ?? 'mock';
     const sessionId = input.sessionId;
     const internalTools = this.options.internalTools ?? [];
     const hasComputerUse = internalTools.some((tool) => tool.spec.name === 'computer_use');
-    const cuaLoop = mode === 'llm' && hasComputerUse;
+    const cuaLoop = hasComputerUse;
     const maxSteps = this.options.maxSteps ?? (cuaLoop ? MAX_CUA_AGENT_STEPS : MAX_AGENT_STEPS);
     const maxLlmCalls = this.options.maxLlmCalls ?? (cuaLoop ? MAX_CUA_LLM_CALLS : MAX_LLM_CALLS);
     const recorder = new TraceRecorder(this.options.tracesDir, taskId);
@@ -192,7 +188,15 @@ export class AgentRunner {
     try {
       let port: ChatPort;
       try {
-        port = this.selectPort(mode);
+        const createPort = this.options.ports.llm;
+        if (!createPort) {
+          throw new ToolFailure(
+            'PRECONDITION',
+            '未配置 DEEPSEEK_API_KEY，无法执行对话任务',
+            '请在项目根目录 .env 中设置 DEEPSEEK_API_KEY 后重启 pnpm dev。',
+          );
+        }
+        port = createPort();
       } catch (selectionError) {
         error = toToolError(selectionError);
         status = 'error';
@@ -472,30 +476,6 @@ export class AgentRunner {
     } finally {
       this.options.runtime.setRecorder(null);
     }
-  }
-
-  private selectPort(mode: AgentMode): ChatPort {
-    if (mode === 'llm') {
-      if (!this.options.ports.llm) {
-        throw new ToolFailure(
-          'PRECONDITION',
-          'DeepSeek 模式不可用',
-          '请在 .env 配置 DEEPSEEK_API_KEY 后重启 pnpm dev，或切换到 Mock 模式。',
-        );
-      }
-      return this.options.ports.llm();
-    }
-    if (mode === 'replay') {
-      if (!this.options.ports.replay) {
-        throw new ToolFailure(
-          'PRECONDITION',
-          'Replay 模式不可用',
-          '先在 Mock 或 DeepSeek 模式跑一次任务，生成 traces/*.jsonl。',
-        );
-      }
-      return this.options.ports.replay();
-    }
-    return this.options.ports.mock();
   }
 
   private finishReply(args: {

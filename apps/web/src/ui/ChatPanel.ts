@@ -1,7 +1,6 @@
 import {
   TOOL_TITLES,
   type AgentEvent,
-  type AgentMode,
   type ChatHistoryTurn,
   type ChatReply,
   type ToolImage,
@@ -17,8 +16,7 @@ import {
 import { showToast } from './toast.js';
 
 export interface ChatPanelOptions {
-  send: (text: string, mode: AgentMode, history: ChatHistoryTurn[]) => Promise<ChatReply>;
-  getMode: () => AgentMode;
+  send: (text: string, history: ChatHistoryTurn[]) => Promise<ChatReply>;
   isConnected: () => boolean;
   onTaskStart?: (text: string) => void;
   onTaskEnd?: (reply: ChatReply | null, error?: unknown) => void;
@@ -41,12 +39,6 @@ const SUGGESTIONS = [
 
 const MAX_HISTORY_MESSAGES = 12;
 
-const MODE_LABEL: Record<AgentMode, string> = {
-  mock: 'Mock',
-  llm: 'DeepSeek',
-  replay: 'Replay',
-};
-
 const EXTRA_TOOL_TITLES: Record<string, string> = {
   computer_use: '浏览器 computer-use',
 };
@@ -56,7 +48,6 @@ export class ChatPanel {
   private readonly messagesEl: HTMLElement;
   private readonly textarea: HTMLTextAreaElement;
   private readonly sendButton: HTMLButtonElement;
-  private readonly modeChip: HTMLElement;
   private readonly suggestionsEl: HTMLElement;
   private thinking: HTMLElement | null = null;
   private thinkingText: HTMLElement | null = null;
@@ -76,7 +67,6 @@ export class ChatPanel {
           <h2>对话</h2>
           <p>一句话完成 3D 后处理</p>
         </div>
-        <span class="mode-chip" id="chat-mode">Mock</span>
       </div>
       <div class="chat-messages" id="chat-messages"></div>
       <div class="suggestion-row" id="suggestions"></div>
@@ -91,7 +81,6 @@ export class ChatPanel {
     this.messagesEl = host.querySelector('#chat-messages') as HTMLElement;
     this.textarea = host.querySelector('textarea') as HTMLTextAreaElement;
     this.sendButton = host.querySelector('.send-btn') as HTMLButtonElement;
-    this.modeChip = host.querySelector('#chat-mode') as HTMLElement;
     this.suggestionsEl = host.querySelector('#suggestions') as HTMLElement;
 
     this.suggestionsEl.innerHTML = SUGGESTIONS.map(
@@ -118,11 +107,6 @@ export class ChatPanel {
 
     this.addWelcome();
     this.setConnected(false);
-  }
-
-  setMode(mode: AgentMode): void {
-    this.modeChip.textContent = MODE_LABEL[mode];
-    this.modeChip.dataset.mode = mode;
   }
 
   setConnected(connected: boolean): void {
@@ -153,7 +137,7 @@ export class ChatPanel {
           <span>🧊 场云图 / 剖切 / 流线 / 三视图</span>
           <span>🧾 每一步都有执行轨迹</span>
         </div>
-        <div class="welcome-note">默认 Mock 模式无需 API Key；在 <code>.env</code> 配置 <code>DEEPSEEK_API_KEY</code> 后可切换 DeepSeek（<code>deepseek-flash</code>，支持看图自检）。</div>
+        <div class="welcome-note">对话由 DeepSeek 驱动（<code>deepseek-flash</code>，支持看图自检）：先在 <code>.env</code> 配置 <code>DEEPSEEK_API_KEY</code>，再重启 <code>pnpm dev</code>。</div>
       </div>`;
     this.messagesEl.appendChild(bubble);
   }
@@ -186,7 +170,7 @@ export class ChatPanel {
     this.options.onTaskStart?.(text);
 
     try {
-      const reply = await this.options.send(text, this.options.getMode(), history);
+      const reply = await this.options.send(text, history);
       this.finishTask(reply);
     } catch (error) {
       this.failTask(error);

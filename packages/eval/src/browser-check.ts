@@ -16,7 +16,6 @@ interface DebugApi {
     width: number;
     height: number;
   }>;
-  send(text: string): Promise<void>;
   state(): SceneState;
   store: { dispatch(command: unknown): Promise<SceneState> };
   viewer: {
@@ -70,14 +69,6 @@ async function capture(
     if (!current) throw new Error('missing debug api');
     return current.capture(opts);
   }, options);
-}
-
-async function send(page: Page, text: string): Promise<void> {
-  await page.evaluate(async (value) => {
-    const current = (window as unknown as { __scenepilot?: DebugApi }).__scenepilot;
-    if (!current) throw new Error('missing debug api');
-    await current.send(value);
-  }, text);
 }
 
 async function main(): Promise<void> {
@@ -212,78 +203,10 @@ async function main(): Promise<void> {
     await page.click('[data-preset="iso"]');
     await sleep(400);
 
-    // Mock agent task through the real WS bridge + browser scene ops.
-    await send(page, '只看机身。');
-    const hiddenState = await getState(page);
-    if (hiddenState.entities.e_fuselage.visible !== true || hiddenState.entities.e_wing_left.visible !== false) {
-      throw new Error('mock task "只看机身" did not apply visibility');
-    }
-
-    await send(page, '显示全部实体。');
-    const shownState = await getState(page);
-    if (!Object.values(shownState.entities).every((entity) => entity.visible)) {
-      throw new Error('mock task "显示全部实体" did not restore visibility');
-    }
-
-    await send(page, '看压力系数 turbo ±1，y=0 切一刀，加流线，出三视图。');
-    await sleep(600);
-    const finalState = await getState(page);
-    if (finalState.display.field?.name !== 'PressureCoefficient') {
-      throw new Error(`field_show did not apply (got ${finalState.display.field?.name ?? 'null'})`);
-    }
-    if (finalState.display.field.colormap !== 'turbo') {
-      throw new Error(`colormap mismatch (got ${finalState.display.field.colormap})`);
-    }
-    if (!finalState.display.slice?.enabled || finalState.display.slice.axis !== 'y') {
-      throw new Error('slice did not apply');
-    }
-    if (!finalState.display.streamlines.enabled) {
-      throw new Error('streamlines did not apply');
-    }
-
-    const clickPoint = await page.evaluate(() => {
-      const current = (window as unknown as { __scenepilot?: DebugApi }).__scenepilot;
-      if (!current) throw new Error('missing debug api');
-      const projected = current.viewer.project([0.6, 0.2, 0.1]);
-      const canvas = current.viewer.getCanvas();
-      if (!canvas) throw new Error('missing canvas');
-      const rect = canvas.getBoundingClientRect();
-      return { x: rect.left + projected.x, y: rect.top + projected.y, projected };
-    });
-    await page.mouse.click(clickPoint.x, clickPoint.y);
-    await sleep(400);
-    const clickState = await getState(page);
-    if (clickState.probes.length < 1) {
-      throw new Error('canvas click did not create a probe');
-    }
-    if (clickState.selection.length < 1) {
-      throw new Error('canvas click did not select an entity');
-    }
-
-    const ui = await page.evaluate(() => ({
-      toolCards: document.querySelectorAll('.tool-card').length,
-      traceRows: document.querySelectorAll('.trace-row').length,
-      images: document.querySelectorAll('.tool-thumb').length,
-      messages: document.querySelectorAll('.msg').length,
-      userMessages: document.querySelectorAll('.msg.user').length,
-      bridge: document.querySelector('.bridge-status')?.getAttribute('data-status'),
-      chatChildren: [...document.querySelectorAll('.chat-messages > *')].map((element) => ({
-        tag: element.tagName,
-        className: element.className,
-        height: Math.round(element.getBoundingClientRect().height),
-      })),
-      scrollTop: document.querySelector('.chat-messages')?.scrollTop ?? 0,
-      scrollHeight: document.querySelector('.chat-messages')?.scrollHeight ?? 0,
-      clientHeight: document.querySelector('.chat-messages')?.clientHeight ?? 0,
-    }));
-    if (ui.toolCards < 4) throw new Error(`expected >=4 tool cards, got ${ui.toolCards}`);
-    if (ui.traceRows < 4) throw new Error(`expected >=4 trace rows, got ${ui.traceRows}`);
-    if (ui.images < 1) throw new Error('no tool screenshot thumbnail rendered');
-    if (ui.bridge !== 'connected') throw new Error(`bridge status ${ui.bridge}`);
-    console.log('[e2e] chat diagnostics:', JSON.stringify(ui.chatChildren.slice(-12)));
-    console.log(
-      `[e2e] chat scroll: ${ui.scrollTop}/${ui.scrollHeight} viewport ${ui.clientHeight} · user messages ${ui.userMessages}`,
+    const bridgeStatus = await page.evaluate(
+      () => document.querySelector('.bridge-status')?.getAttribute('data-status') ?? null,
     );
+    if (bridgeStatus !== 'connected') throw new Error(`bridge status ${bridgeStatus}`);
 
     const finalCapture = await capture(page, { width: 1280, height: 960 });
     writeFileSync(
@@ -298,11 +221,7 @@ async function main(): Promise<void> {
     writeFileSync(join(reportsDir, 'browser-threeview.png'), Buffer.from(threeView.data, 'base64'));
     await page.screenshot({ path: join(reportsDir, 'browser-final.png'), fullPage: false });
 
-    // Clean three-view for docs: no slice, all entities, streamlines on.
-    await send(page, '关闭剖切。');
-    await sleep(400);
-    const cleanState = await getState(page);
-    if (cleanState.display.slice?.enabled) throw new Error('failed to disable slice for clean capture');
+    // Clean three-view for docs: clear selection and capture the default scene.
     await page.evaluate(async () => {
       const current = (window as unknown as { __scenepilot?: DebugApi }).__scenepilot;
       if (!current) throw new Error('missing debug api');
@@ -321,11 +240,9 @@ async function main(): Promise<void> {
 
     console.log('');
     console.log('browser e2e: PASS');
+    const finalState = await getState(page);
     console.log(`  entities: ${Object.keys(finalState.entities).length}`);
-    console.log(`  field: ${finalState.display.field?.name} / ${finalState.display.field?.colormap}`);
-    console.log(`  slice: ${finalState.display.slice?.axis}=${finalState.display.slice?.position}`);
-    console.log(`  streamlines: ${finalState.display.streamlines.enabled}`);
-    console.log(`  tool cards: ${ui.toolCards} · trace rows: ${ui.traceRows} · images: ${ui.images}`);
+    console.log(`  camera: ${finalState.camera.preset ?? 'default'}`);
     console.log(`  screenshots: reports/browser-*.png`);
     if (errors.length > 0) {
       console.log('');

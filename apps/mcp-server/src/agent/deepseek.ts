@@ -134,8 +134,8 @@ export class DeepSeekPort implements ChatPort {
     if (!this.options.apiKey) {
       throw new ToolFailure(
         'PRECONDITION',
-        '未配置 DEEPSEEK_API_KEY，无法使用 DeepSeek 模式',
-        '请在项目根目录 .env 中设置 DEEPSEEK_API_KEY 后重启 pnpm dev；或切换到 Mock 模式。',
+        '未配置 DEEPSEEK_API_KEY，无法执行对话任务',
+        '请在项目根目录 .env 中设置 DEEPSEEK_API_KEY 后重启 pnpm dev。',
       );
     }
 
@@ -225,7 +225,7 @@ export class DeepSeekPort implements ChatPort {
             'INTERNAL',
             `DeepSeek 请求失败 (${response.status})`,
             response.status === 429
-              ? '请求被限流，请稍后重试或切换到 Mock 模式。'
+              ? '请求被限流，请稍后重试。'
               : '请检查网络与 API 配置后重试。',
             text,
           );
@@ -248,7 +248,7 @@ export class DeepSeekPort implements ChatPort {
           throw new ToolFailure(
             'TIMEOUT',
             `DeepSeek 请求超时 (${this.options.timeoutMs}ms)`,
-            '请重试一次，或切换到 Mock 模式。',
+            '请重试一次。',
           );
         }
         if (attempt === 0) {
@@ -261,7 +261,7 @@ export class DeepSeekPort implements ChatPort {
     throw new ToolFailure(
       'INTERNAL',
       `DeepSeek 请求失败：${lastError instanceof Error ? lastError.message : String(lastError)}`,
-      '检查网络后重试；持续失败可切换 Mock 模式。',
+      '检查网络后重试。',
     );
   }
 }

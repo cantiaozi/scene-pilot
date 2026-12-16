@@ -5,7 +5,6 @@ export interface LayoutRefs {
   statFps: HTMLElement;
   statDraw: HTMLElement;
   statTri: HTMLElement;
-  modeSwitch: HTMLElement;
   bridgeStatus: HTMLElement;
   bridgeText: HTMLElement;
   sceneTreeHost: HTMLElement;
@@ -61,12 +60,6 @@ export function buildLayout(root: HTMLElement): LayoutRefs {
           <span class="stat"><b id="stat-tri">–</b><i>tri</i></span>
         </div>
 
-        <div class="mode-switch" id="mode-switch" role="group" aria-label="运行模式">
-          <button type="button" data-mode="mock" class="active" title="规则解析，无需 API Key">Mock</button>
-          <button type="button" data-mode="llm" title="DeepSeek 多模态 function calling">DeepSeek</button>
-          <button type="button" data-mode="replay" title="回放最近一次轨迹">Replay</button>
-        </div>
-
         <div class="bridge-status" id="bridge-status">
           <span class="status-dot"></span>
           <span id="bridge-text">连接中…</span>
@@ -109,7 +102,6 @@ export function buildLayout(root: HTMLElement): LayoutRefs {
     statFps: byId('stat-fps'),
     statDraw: byId('stat-draw'),
     statTri: byId('stat-tri'),
-    modeSwitch: byId('mode-switch'),
     bridgeStatus: byId('bridge-status'),
     bridgeText: byId('bridge-text'),
     sceneTreeHost: byId('scene-tree'),

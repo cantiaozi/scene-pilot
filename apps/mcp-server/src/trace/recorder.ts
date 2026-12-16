@@ -64,10 +64,6 @@ export function findLatestTraceFile(directory: string): string | null {
   return files[0] ?? null;
 }
 
-export function hasReplayTrace(directory: string): boolean {
-  return findLatestTraceFile(directory) !== null;
-}
-
 export function readTraceToolCalls(filePath: string): TraceToolCall[] {
   const lines = readFileSync(filePath, 'utf8').split(/\r?\n/).filter(Boolean);
   const calls: TraceToolCall[] = [];

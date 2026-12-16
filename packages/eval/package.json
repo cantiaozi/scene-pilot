@@ -3,10 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "ScenePilot evaluation harness: 24 mock-mode cases, metrics report",
+  "description": "ScenePilot contract tests, smoke checks and browser E2E harness",
   "scripts": {
     "build": "tsc -b",
-    "eval": "node dist/run.js",
     "smoke": "node dist/smoke.js"
   },
   "dependencies": {

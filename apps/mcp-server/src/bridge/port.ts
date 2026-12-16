@@ -11,7 +11,7 @@ export interface BridgeRequestOptions {
 
 /**
  * Minimal contract ToolRuntime needs. The real implementation is the WebSocket
- * server; eval uses an in-memory simulation with the same shape.
+ * server; tests use an in-memory simulation with the same shape.
  */
 export interface BridgePort {
   isConnected(): boolean;

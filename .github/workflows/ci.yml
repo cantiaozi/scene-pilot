@@ -38,15 +38,3 @@ jobs:
 
       - name: 12-tool smoke
         run: pnpm smoke
-
-      - name: Evaluation (24 cases, Mock)
-        run: pnpm eval
-
-      - name: Upload evaluation report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: eval-report
-          path: |
-            reports/eval.md
-            reports/eval.json

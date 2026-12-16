@@ -4,8 +4,6 @@ import { join } from 'node:path';
 import {
   ToolRuntime,
   AgentRunner,
-  MockPort,
-  createReplayPort,
   findLatestTraceFile,
   readTraceToolCalls,
   COMPUTER_USE_TOOL,
@@ -29,24 +27,55 @@ function usage(text = ''): ChatResponse['usage'] {
   return { promptTokens: 0, completionTokens: text.length, totalTokens: text.length };
 }
 
-describe('agent loop (MockPort + simulated browser)', () => {
-  it('executes a real mock task end to end and records a trace', async () => {
+function scriptedPort(
+  steps: Array<{ name: string; arguments: Record<string, unknown> }>,
+  final = '已完成。',
+): ChatPort {
+  let index = 0;
+  return {
+    id: 'scripted-test-port',
+    async chat() {
+      if (index < steps.length) {
+        const step = steps[index];
+        index += 1;
+        return {
+          content: '',
+          toolCalls: [{ id: `call_${index}`, name: step.name, arguments: step.arguments }],
+          usage: usage('tool'),
+        };
+      }
+      return { content: final, toolCalls: [], usage: usage(final) };
+    },
+  };
+}
+
+describe('agent loop (scripted port + simulated browser)', () => {
+  it('executes a scripted task end to end and records a trace', async () => {
     const tracesDir = tempDir('traces');
     const reportsDir = tempDir('reports');
     const bridge = new SimulatedBridge();
     const runtime = new ToolRuntime({ bridge, reportsDir, logger: () => undefined });
+    const port = scriptedPort(
+      [
+        { name: 'scene_describe', arguments: {} },
+        {
+          name: 'scene_set_visibility',
+          arguments: { ids: ['e_wing_left', 'e_wing_right', 'e_tail'], visible: false },
+        },
+      ],
+      '只看机身完成。',
+    );
     const agent = new AgentRunner({
       runtime,
       tracesDir,
-      ports: {
-        mock: () => new MockPort(),
-      },
+      ports: { llm: () => port },
       logger: () => undefined,
     });
 
-    const reply = await agent.run({ text: '只看机身。', mode: 'mock' });
+    const reply = await agent.run({ text: '只看机身。' });
     expect(reply.status).toBe('done');
     expect(reply.steps).toBe(2);
+    expect(reply.summary).toBe('只看机身完成。');
     expect(reply.traceFile).toBeTruthy();
     const state = bridge.getState();
     expect(state.entities.e_fuselage.visible).toBe(true);
@@ -57,18 +86,7 @@ describe('agent loop (MockPort + simulated browser)', () => {
     const file = findLatestTraceFile(tracesDir);
     expect(file).toBeTruthy();
     const calls = readTraceToolCalls(file!);
-    expect(calls.length).toBeGreaterThan(0);
-    expect(calls[0].name).toBe('scene_describe');
-
-    const replay = createReplayPort(tracesDir);
-    const first = await replay.chat({
-      system: '',
-      messages: [],
-      tools: [],
-      temperature: 0,
-      maxTokens: 0,
-    });
-    expect(first.toolCalls[0]?.name).toBe(calls[0].name);
+    expect(calls.map((call) => call.name)).toEqual(['scene_describe', 'scene_set_visibility']);
   });
 
   it('executes an internal computer_use tool and passes its screenshot to the LLM', async () => {
@@ -102,7 +120,7 @@ describe('agent loop (MockPort + simulated browser)', () => {
     const agent = new AgentRunner({
       runtime,
       tracesDir: tempDir('cua-traces'),
-      ports: { mock: () => new MockPort(), llm: () => fakePort },
+      ports: { llm: () => fakePort },
       internalTools: [
         {
           spec: COMPUTER_USE_TOOL,
@@ -124,7 +142,6 @@ describe('agent loop (MockPort + simulated browser)', () => {
 
     const reply = await agent.run({
       text: '看看现在界面',
-      mode: 'llm',
       sessionId: 'session-test',
     });
 
@@ -170,10 +187,10 @@ describe('agent loop (MockPort + simulated browser)', () => {
     const agent = new AgentRunner({
       runtime,
       tracesDir,
-      ports: { mock: () => loopingPort },
+      ports: { llm: () => loopingPort },
       logger: () => undefined,
     });
-    const reply = await agent.run({ text: 'loop', mode: 'mock' });
+    const reply = await agent.run({ text: 'loop' });
     expect(reply.status).toBe('aborted');
     expect(reply.error?.code).toBe('LOOP_DETECTED');
     expect(reply.steps).toBe(3);
@@ -197,13 +214,12 @@ describe('agent loop (MockPort + simulated browser)', () => {
     const agent = new AgentRunner({
       runtime,
       tracesDir,
-      ports: { mock: () => recordingPort },
+      ports: { llm: () => recordingPort },
       logger: () => undefined,
     });
 
     const reply = await agent.run({
       text: '再执行一次上一条命令。',
-      mode: 'mock',
       history: [
         { role: 'user', content: '只看机身。' },
         { role: 'assistant', content: '已隐藏 WingLeft、WingRight、Tail。' },
@@ -218,36 +234,24 @@ describe('agent loop (MockPort + simulated browser)', () => {
     ]);
   });
 
-  it('resolves a repeat request from history in Mock mode', async () => {
-    const tracesDir = tempDir('repeat-traces');
+  it('fails with a precondition error when no chat port is configured', async () => {
+    const tracesDir = tempDir('no-port-traces');
     const bridge = new SimulatedBridge();
     const runtime = new ToolRuntime({
       bridge,
-      reportsDir: tempDir('repeat-reports'),
+      reportsDir: tempDir('no-port-reports'),
       logger: () => undefined,
     });
     const agent = new AgentRunner({
       runtime,
       tracesDir,
-      ports: { mock: () => new MockPort() },
+      ports: {},
       logger: () => undefined,
     });
 
-    const reply = await agent.run({
-      text: '再执行一次上一条命令。',
-      mode: 'mock',
-      history: [
-        { role: 'user', content: '只看机身。' },
-        { role: 'assistant', content: '已完成：隐藏 WingLeft、WingRight、Tail。' },
-      ],
-    });
-
-    expect(reply.status).toBe('done');
-    const state = bridge.getState();
-    expect(state.entities.e_fuselage.visible).toBe(true);
-    expect(state.entities.e_wing_left.visible).toBe(false);
-    expect(state.entities.e_wing_right.visible).toBe(false);
-    expect(state.entities.e_tail.visible).toBe(false);
+    const reply = await agent.run({ text: '看看场景。' });
+    expect(reply.status).toBe('error');
+    expect(reply.error?.code).toBe('PRECONDITION');
   });
 
   it('fails fast when the browser is disconnected', async () => {

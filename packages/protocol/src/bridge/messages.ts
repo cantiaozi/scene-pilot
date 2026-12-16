@@ -2,8 +2,6 @@ import type { ToolError } from '../errors.js';
 import type { ToolImage } from '../tools/envelope.js';
 import type { ToolName } from '../tools/names.js';
 
-export type AgentMode = 'mock' | 'llm' | 'replay';
-
 export type AgentEventType =
   | 'status'
   | 'assistant'
@@ -42,7 +40,6 @@ export interface ChatHistoryTurn {
 
 export interface ChatArgs {
   text: string;
-  mode?: AgentMode;
   maxSteps?: number;
   /** Optional multi-turn context supplied by the chat panel. */
   history?: ChatHistoryTurn[];
@@ -69,7 +66,6 @@ export interface HelloPayload {
 export interface HelloAckPayload {
   sessionId: string;
   protocolVersion: number;
-  modes: { mock: boolean; llm: boolean; replay: boolean };
   model?: { id: string; name: string; unit: string; upAxis: string };
   hints?: string[];
 }
@@ -114,7 +110,6 @@ export interface BridgeHelloAck {
   kind: 'hello_ack';
   sessionId: string;
   protocolVersion: number;
-  modes: { mock: boolean; llm: boolean; replay: boolean };
   model?: { id: string; name: string; unit: string; upAxis: string };
   hints?: string[];
 }

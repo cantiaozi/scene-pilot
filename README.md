@@ -4,9 +4,9 @@
 
 ![ScenePilot UI](screenshots/ui.png)
 
-ScenePilot 把 three.js 渲染能力拆成 **12 个模型可调用的 MCP 工具**，让 LLM 通过真实场景状态完成 CFD/CAE 后处理；DeepSeek 模式另带一个 **browser-scoped computer-use** 工具（截图 + 鼠标/键盘/滚动/拖拽），用于界面问答和长尾 UI 操作。项目完全从零实现，默认使用程序化合成数据，`pnpm dev` 一条命令启动，**无需 API Key 也能跑**。
+ScenePilot 把 three.js 渲染能力拆成 **12 个模型可调用的 MCP 工具**，让 LLM 通过真实场景状态完成 CFD/CAE 后处理；内置对话 Agent 另带一个 **browser-scoped computer-use** 工具（截图 + 鼠标/键盘/滚动/拖拽），用于界面问答和长尾 UI 操作。项目完全从零实现，默认使用程序化合成数据，`pnpm dev` 一条命令启动；对话任务由 DeepSeek 驱动，需要在 `.env` 配置 `DEEPSEEK_API_KEY`。
 
-当前版本：**v0.2（P0 MVP）**。系统评测 **24/24（100%）**，平均 **2.21** 次工具调用。
+当前版本：**v0.2（P0 MVP）**。
 
 ---
 
@@ -14,11 +14,10 @@ ScenePilot 把 three.js 渲染能力拆成 **12 个模型可调用的 MCP 工具
 
 - [为什么做这个](#为什么做这个)
 - [快速开始](#快速开始)
-- [三种运行模式](#三种运行模式)
+- [对话 Agent](#对话-agent)
 - [工具契约](#工具契约)
 - [架构](#架构)
 - [常用命令](#常用命令)
-- [评测结果](#评测结果)
 - [浏览器 E2E](#浏览器-e2e)
 - [接入 MCP 客户端](#接入-mcp-客户端)
 - [数据与真实模型](#数据与真实模型)
@@ -61,7 +60,17 @@ CFD 后处理是典型的“操作密集、路径固定、重复度高”的工�
 
 ```bash
 pnpm install
+cp .env.example .env
+# 编辑 .env，填入 DEEPSEEK_API_KEY
 pnpm dev
+```
+
+`.env` 中的 DeepSeek 配置：
+
+```dotenv
+DEEPSEEK_API_KEY=sk-...
+DEEPSEEK_BASE_URL=https://api.deepseek.com
+DEEPSEEK_MODEL=deepseek-flash
 ```
 
 `pnpm dev` 会依次：
@@ -77,33 +86,18 @@ pnpm dev
 ```text
 URL      http://localhost:5173/?token=scenepilot-dev-token
 WS       ws://127.0.0.1:8765
-Modes    mock · replay
+Agent    DeepSeek (deepseek-flash)
 ```
 
 > token 也会写入 `.scenepilot-dev.json`（已加入 .gitignore），仅用于本地开发。开发模式使用固定 token（`SCENEPILOT_TOKEN` 可覆盖），这样 tsc watch 重启 Bridge 时已打开的页面仍能重连；Bridge 只绑定 `127.0.0.1`。
 > 如果浏览器没有自动打开，复制终端里的 URL 手动访问即可。
-
-### 启用 DeepSeek
-
-```bash
-cp .env.example .env
-# 编辑 .env，填入 DEEPSEEK_API_KEY
-pnpm dev
-```
-
-```dotenv
-DEEPSEEK_API_KEY=sk-...
-DEEPSEEK_BASE_URL=https://api.deepseek.com
-DEEPSEEK_MODEL=deepseek-flash
-```
-
-重启后顶栏的 **DeepSeek** 模式会亮起。未配置 Key 时默认 Mock，不会白屏、不会卡住。
+> 未配置 `DEEPSEEK_API_KEY` 时页面仍可打开和浏览场景，但对话会提示先配置 Key；对话 Agent 只使用 DeepSeek。
 
 `deepseek-flash` 是多模态模型（Vision ✓；`deepseek-v4-pro` 不支持看图）。写操作与 `view_capture` 返回的截图会以 `image_url` 内容块随工具结果回灌给模型，模型能直接看图核对；截图按 512×384 / `detail: low` 发送。
 
 ### Browser-scoped computer-use
 
-DeepSeek 模式除 12 个 MCP 工具外，还会得到一个内部通用工具 `computer_use`：
+对话 Agent 除 12 个 MCP 工具外，还会得到一个内部通用工具 `computer_use`：
 
 - 动作：`screenshot`、`click`、`double_click`、`right_click`、`move`、`type`、`key`、`scroll`、`drag`、`wait`；
 - 首次必须 `action=screenshot`；坐标 x/y 使用最近一张截图的像素坐标；截图可能是设备像素，宽高以返回 image / screenshot 为准，工具按截图与视口比例换算；`scroll` 支持大 `deltaY`（例如 3000–5000）或 `repeat` 批量滚动，适合大幅缩放；
@@ -135,7 +129,7 @@ SCENEPILOT_CUA_CURSOR=1      # 0 = 不显示合成 AI 光标
 
 说明：这是**页面内**操作，不是 OS 级桌面控制；浏览器要求“真实用户手势”的 API（下载、全屏、剪贴板、getDisplayMedia 等）无法通过合成事件触发。`drag` 对依赖 pointer capture 的控件（three.js OrbitControls）做了临时兼容处理。
 
-实测（真实 `deepseek-flash`）：模型在 DeepSeek 模式调用 `computer_use(screenshot)`，再按截图像素坐标点击界面并查看新截图，工具卡片与执行轨迹均正常显示，最终按实际画面/状态回答；无需额外的「语义 UI」工具。
+实测（真实 `deepseek-flash`）：模型在真实对话中调用 `computer_use(screenshot)`，再按截图像素坐标点击界面并查看新截图，工具卡片与执行轨迹均正常显示，最终按实际画面/状态回答；无需额外的「语义 UI」工具。
 
 另外实测了「将模型缩小到只有几个像素大小」：模型滚动画布把相机距离从约 7.6m 拉到 2094m，约 5–6 步完成（不再触发 STEP_LIMIT）；为此把 OrbitControls 最大拉远距离放宽到 `radius*500`，并把相机远裁剪面放到 `radius*2000`。
 
@@ -143,15 +137,9 @@ SCENEPILOT_CUA_CURSOR=1      # 0 = 不显示合成 AI 光标
 
 ---
 
-## 三种运行模式
+## 对话 Agent
 
-| 模式 | 实现 | 用途 | 是否需要 Key |
-| --- | --- | --- | --- |
-| **Mock** | 规则解析器 + 场景 digest 动态规划 | 离线演示、CI、24 条可复现评测 | 否 |
-| **DeepSeek** | `deepseek-flash` 多模态 function calling（截图回灌）+ browser computer-use + 手写 Agent loop | 真实自然语言主演示 | 是 |
-| **Replay** | 读取 `traces/*.jsonl`，回放工具调用序列 | 演示兜底、回归 | 否（需先跑一次） |
-
-Mock 不是降级方案，而是产品的一部分：它保证 demo 永远不会因为网络/额度挂掉，也让系统正确性进入 CI。
+对话任务由 **DeepSeek**（`deepseek-flash` 多模态 function calling）驱动：Agent 先读取场景状态，再调用 12 个领域工具或 browser computer-use，依据工具返回的真实状态与截图自检并修正。
 
 ### 可以试着说
 
@@ -206,7 +194,7 @@ JSON Schema 与示例的单一来源：`packages/protocol/src/tools/schema.ts`�
 MCP Client (Claude Desktop / Cursor / CLI)
         │ stdio (JSON-RPC)
         ▼
-apps/mcp-server ── tool registry ── agent loop ── DeepSeek / Mock / Replay
+apps/mcp-server ── tool registry ── agent loop ── DeepSeek
         │ WebSocket  ws://127.0.0.1:8765  (token auth)
         ▼
 apps/web ── scene store ── viewer (three.js)
@@ -235,8 +223,8 @@ validate → preflight(BRIDGE_UNAVAILABLE 立即返回)
 - 同一工具+参数出现 3 次自动中止（LOOP_DETECTED）；
 - 同一工具连续失败 2 次自动中止；
 - 写操作后做状态断言自检，不通过则提示模型修正；
-- DeepSeek 模式可用 `computer_use`：截图 → 通用 UI 动作 → 新截图，循环内同样受步数/重复调用/连续失败限制；
-- 全程写 `traces/<timestamp>-<task>.jsonl`，可直接 Replay。
+- 对话 Agent 可用 `computer_use`：截图 → 通用 UI 动作 → 新截图，循环内同样受步数/重复调用/连续失败限制；
+- 全程写 `traces/<timestamp>-<task>.jsonl`，方便排障与回归。
 
 ---
 
@@ -250,7 +238,6 @@ validate → preflight(BRIDGE_UNAVAILABLE 立即返回)
 | `pnpm lint` | IP 合规 + 架构依赖检查 |
 | `pnpm test` | Vitest 单元/集成测试（protocol、store、Bridge、Agent、MCP、12 工具契约） |
 | `pnpm test:tools` | 只跑 12 个工具的 50 条契约用例 |
-| `pnpm eval` | Mock 模式跑 24 条系统评测，输出 `reports/eval.md` |
 | `pnpm smoke` / `pnpm mcp:smoke` | 直连 12 个工具 + 断连快失败检查 |
 | `pnpm e2e` | 真实 Chrome 验收（需先 `pnpm dev`；见下） |
 | `pnpm mcp` | 构建并启动 MCP Server（终端 TTY 下自动跳过 stdio） |
@@ -259,37 +246,14 @@ validate → preflight(BRIDGE_UNAVAILABLE 立即返回)
 
 ---
 
-## 评测结果
-
-**系统评测**（MockPort + SimulatedBridge，复用生产 reducer / 工具管线 / Agent loop；非 GPU）：
-
-| 指标 | 结果 | 目标 |
-| --- | --- | --- |
-| 24 条指令成功率 | **24/24 · 100%** | ≥ 85% |
-| 平均工具步数 | **2.21** | ≤ 6 |
-| 中位耗时 | 24ms | — |
-| P95 耗时 | 97ms | ≤ 30s |
-
-完整明细：[`reports/eval.md`](reports/eval.md)。用例覆盖 A 查询 6 条、B 显示 6 条、C 后处理 8 条、D 复合 4 条。
-
-> 该层验证的是协议、状态机、错误处理、Mock 编排；真实 GPU 渲染与真实 LLM 行为由浏览器 E2E 与手动模型评测覆盖。
-
-```bash
-pnpm eval
-# Success 100.0% (24/24) · avg 2.21 steps
-```
-
----
-
 ## 浏览器 E2E
 
 `pnpm e2e` 使用 `playwright-core` 连接系统 Chrome（不下载浏览器），验证：
 
 - WebGL canvas 非空，`viewer.capture` 返回合法 PNG；
-- GPU 拾取命中实体，hover 高亮解析到实体，点击画布选中实体并创建探针；
+- GPU 拾取命中实体，hover 高亮解析到实体，点击画布选中实体；
 - 场景树/相机预设按钮驱动 store 与 viewer；
-- 真实 WebSocket Bridge 下执行 Mock 任务「只看机身」「显示全部实体」「压力云图 + 剖切 + 流线 + 三视图」；
-- 对话工具卡片、执行轨迹、截图缩略图真实渲染；
+- 真实 WebSocket Bridge 连接与状态展示；
 - 无 JS 页面错误 / shader 编译错误。
 
 ```bash
@@ -302,7 +266,7 @@ pnpm e2e
 # SCENEPILOT_CDP_URL=http://127.0.0.1:9222 pnpm e2e
 ```
 
-最近一次结果：PASS，4 实体 / 3 字段，GPU pick 命中、点击探针成功，`field=PressureCoefficient turbo`，`slice=y=0`，streamlines 开启，9 个工具卡片、8 条轨迹、6 张截图缩略图。
+该脚本只验证浏览器侧确定性能力；依赖真实 DeepSeek 的对话任务由手动模型评测覆盖。
 
 > 截图由 headless Chrome + SwiftShader 渲染，顶部 FPS 数值不代表真实 GPU 性能。
 
@@ -382,7 +346,7 @@ fields.bin         # Float32 平铺
 P0 明确做了取舍，避免把“未实现”伪装成“已完成”：
 
 - **自检**：截图会回灌给多模态 `deepseek-flash`，模型可以看图核对；同时保留**确定性状态断言**（字段/范围/剖切/流线/显隐是否真的生效）作为硬校验。视觉判断不可单测、也可能误判，因此只作为补充纠错，不替代断言。
-- **面级 Top-N**：12 工具契约里的 `probe_query` 是实体级探针；“找出压力最大的 5 个面”需要额外的面级查询工具，未在 P0 内，Mock 会明确请求澄清。
+- **面级 Top-N**：12 工具契约里的 `probe_query` 是实体级探针；“找出压力最大的 5 个面”需要额外的面级查询工具，未在 P0 内，Agent 会请求澄清。
 - **拾取**：GPU ID pass 负责实体级拾取（离屏 ID RT + readPixels），命中后只对命中的 mesh 做一次局部 raycast 得到面号与世界坐标；没有对整个场景做 raycast。
 - **截图**：通过临时调整 renderer 尺寸 + `drawImage` 输出，避免 `preserveDrawingBuffer` 的性能代价，支持 2K 导出；未使用离屏 RT 回读。
 - **多视图**：竖版 tile 会额外拉远相机避免水平裁切，构图不是严格的正交三视图。
@@ -409,17 +373,17 @@ P0 明确做了取舍，避免把“未实现”伪装成“已完成”：
 scene-pilot/
 ├── apps/
 │   ├── web/                 # 画布 + 场景树 + 对话 + 轨迹 + WS 客户端
-│   └── mcp-server/          # 12 工具 + WS Bridge + Agent loop + DeepSeek/Mock/Replay
+│   └── mcp-server/          # 12 工具 + WS Bridge + Agent loop + DeepSeek
 ├── packages/
 │   ├── protocol/            # 零依赖契约：State / Command / reducer / schema / errors
 │   ├── viewer/              # three.js 内核：场云图 / 剖切 / 流线 / GPU 拾取 / 截图
-│   └── eval/                # 24 条评测 + SimulatedBridge + 浏览器 E2E
+│   └── eval/                # 工具契约测试 + SimulatedBridge + 冒烟/浏览器检查
 ├── scripts/
 │   ├── dev.mjs              # 一键开发启动器
 │   ├── check-ip.mjs
 │   └── check-arch.mjs
 ├── screenshots/             # README / 演示截图
-├── reports/                 # eval.md / eval.json
+├── reports/                 # 工具报告 / 浏览器检查截图（生成物）
 ├── docs/                    # PRD / ARCHITECTURE / IMPLEMENTATION
 ├── .env.example
 ├── LICENSE

@@ -325,10 +325,9 @@ export class BridgeClient {
     });
   }
 
-  chat(text: string, mode: ChatArgs['mode'], history?: ChatArgs['history']): Promise<ChatReply> {
+  chat(text: string, history?: ChatArgs['history']): Promise<ChatReply> {
     const args: ChatArgs = {
       text,
-      mode,
       ...(history && history.length > 0 ? { history } : {}),
     };
     return this.request<ChatReply>('__chat', args, 180000);

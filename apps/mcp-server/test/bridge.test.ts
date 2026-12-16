@@ -80,7 +80,6 @@ describe('WebSocket bridge', () => {
       port: 0,
       token: 'secret-token',
       webUrl: 'http://localhost:5173',
-      modes: () => ({ mock: true, llm: true, replay: false }),
       onChat: async (args, sessionId) => {
         seenChat = args as unknown as Record<string, unknown>;
         seenSession = sessionId;
@@ -108,7 +107,6 @@ describe('WebSocket bridge', () => {
     );
     const ack = await queue.next<Record<string, unknown>>();
     expect(ack.kind).toBe('hello_ack');
-    expect((ack.modes as { llm: boolean }).llm).toBe(true);
     expect(typeof ack.sessionId).toBe('string');
 
     const pending = server.request<{ value: number }>('scene_describe', { detail: 'full' }, { timeoutMs: 2000 });
@@ -133,7 +131,6 @@ describe('WebSocket bridge', () => {
         op: '__chat',
         args: {
           text: '再执行一次上一条命令',
-          mode: 'mock',
           history: [{ role: 'user', content: '只看机身。' }],
         },
       }),
@@ -173,7 +170,6 @@ describe('WebSocket bridge', () => {
       port: 0,
       token,
       webUrl: 'http://localhost:5173',
-      modes: () => ({ mock: true, llm: false, replay: true }),
       logger: () => undefined,
     });
     servers.push(server);
@@ -275,7 +271,6 @@ describe('WebSocket bridge', () => {
       port: 0,
       token: 'token-6',
       webUrl: 'http://localhost:5173',
-      modes: () => ({ mock: true, llm: false, replay: false }),
       onChat: async (_args, sessionId) => {
         started.push(sessionId);
         await new Promise((resolve) => setTimeout(resolve, 60));
@@ -306,7 +301,7 @@ describe('WebSocket bridge', () => {
     const ackB = await queueB.next<{ sessionId: string }>();
 
     const chat = (id: string): string =>
-      JSON.stringify({ kind: 'request', id, op: '__chat', args: { text: id, mode: 'mock' } });
+      JSON.stringify({ kind: 'request', id, op: '__chat', args: { text: id } });
 
     pageA.send(chat('a1'));
     pageA.send(chat('a2'));

@@ -1,7 +1,4 @@
-import { hasReplayTrace } from './trace/recorder.js';
-import { createMockPort } from './agent/mock.js';
 import { DeepSeekPort } from './agent/deepseek.js';
-import { createReplayPort } from './agent/replay.js';
 import { AgentRunner, type InternalAgentTool } from './agent/loop.js';
 import { BridgeServer } from './bridge/server.js';
 import { bridgeUrlHint, loadConfig } from './config.js';
@@ -48,21 +45,10 @@ async function main(): Promise<void> {
     maxSessions: config.maxSessions,
     token: config.token,
     webUrl: config.webUrl,
-    modes: () => ({
-      mock: true,
-      llm: llmAvailable,
-      replay: hasReplayTrace(config.tracesDir),
-    }),
-    hints: () => {
-      const hints: string[] = [];
-      if (!llmAvailable) {
-        hints.push('未配置 DEEPSEEK_API_KEY：Mock 模式可用；配置 .env 后重启可启用 DeepSeek。');
-      }
-      if (!hasReplayTrace(config.tracesDir)) {
-        hints.push('Replay 暂无轨迹：完成一次任务后即可回放。');
-      }
-      return hints;
-    },
+    hints: () =>
+      llmAvailable
+        ? []
+        : ['未配置 DEEPSEEK_API_KEY：请在项目根目录 .env 中设置后重启 pnpm dev。'],
   });
 
   const runtime = new ToolRuntime({
@@ -90,7 +76,6 @@ async function main(): Promise<void> {
     tracesDir: config.tracesDir,
     internalTools,
     ports: {
-      mock: () => createMockPort(),
       ...(llmAvailable
         ? {
             llm: () =>
@@ -102,7 +87,6 @@ async function main(): Promise<void> {
               }),
           }
         : {}),
-      replay: () => createReplayPort(config.tracesDir),
     },
     onEvent: (event) => bridge.emitAgentEvent(event),
     logger: (message) => console.error(`[agent] ${message}`),
@@ -112,7 +96,6 @@ async function main(): Promise<void> {
     async (chatArgs, sessionId): Promise<ChatReply> =>
       agent.run({
         text: chatArgs.text,
-        mode: chatArgs.mode ?? 'mock',
         sessionId,
         ...(chatArgs.maxSteps ? { maxSteps: chatArgs.maxSteps } : {}),
         ...(Array.isArray(chatArgs.history) && chatArgs.history.length > 0 ? { history: chatArgs.history } : {}),
@@ -135,7 +118,7 @@ async function main(): Promise<void> {
           token: config.token,
           pid: process.pid,
           startedAt: new Date().toISOString(),
-          modes: { mock: true, llm: llmAvailable, replay: hasReplayTrace(config.tracesDir) },
+          llmAvailable,
         },
         null,
         2,
@@ -150,7 +133,9 @@ async function main(): Promise<void> {
   console.error('  ╰──────────────────────────────────────────────────────────────╯');
   console.error(`  URL      ${openUrl}`);
   console.error(`  WS       ${wsUrl}`);
-  console.error(`  Modes    mock${llmAvailable ? ' · llm(deepseek)' : ''} · replay`);
+  console.error(
+    `  Agent    DeepSeek (${config.deepseek.model})${llmAvailable ? '' : ' · 未配置 DEEPSEEK_API_KEY'}`,
+  );
   console.error(`  Traces   ${config.tracesDir}`);
   console.error(`  Reports  ${config.reportsDir}`);
   console.error('');
@@ -161,7 +146,7 @@ async function main(): Promise<void> {
       ws: wsUrl,
       port: config.bridgePort,
       token: config.token,
-      modes: { mock: true, llm: llmAvailable, replay: hasReplayTrace(config.tracesDir) },
+      llmAvailable,
     })}`,
   );
 

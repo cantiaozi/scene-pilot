@@ -37,7 +37,7 @@ function asRecord(args: unknown): Record<string, unknown> {
 /**
  * In-memory implementation of the browser contract. It reuses the exact same
  * pure reducer and tool runtime as production, only the pixels are fake.
- * This is the "system evaluation" layer from ARCHITECTURE §13.2.
+ * Used by the deterministic contract tests and smoke checks.
  */
 export class SimulatedBridge implements BridgePort {
   private state: SceneState;

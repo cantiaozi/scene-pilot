@@ -5,7 +5,6 @@ import {
   isErrorCode,
   toToolError,
   type AgentEvent,
-  type AgentMode,
   type BridgeHello,
   type BridgeHelloAck,
   type BridgeMessage,
@@ -22,19 +21,12 @@ import type { BridgePort, BridgeRequestOptions } from './port.js';
 
 type Logger = (message: string) => void;
 
-export interface BridgeModes {
-  mock: boolean;
-  llm: boolean;
-  replay: boolean;
-}
-
 export interface BridgeServerOptions {
   /** Bind interface; defaults to 127.0.0.1. Use 0.0.0.0 only behind a trusted network/proxy. */
   host?: string;
   port: number;
   token: string;
   webUrl: string;
-  modes: () => BridgeModes;
   /** `sessionId` identifies the page that asked for the chat turn. */
   onChat?: (args: ChatArgs, sessionId: string) => Promise<ChatReply>;
   logger?: Logger;
@@ -236,12 +228,10 @@ export class BridgeServer implements BridgePort {
     };
     this.clients.set(session.id, session);
 
-    const modes = this.options.modes();
     const ack: BridgeHelloAck = {
       kind: 'hello_ack',
       sessionId: session.id,
       protocolVersion: 1,
-      modes,
       hints: this.options.hints?.() ?? [],
     };
     socket.send(JSON.stringify(ack));
@@ -448,8 +438,4 @@ export class BridgeServer implements BridgePort {
   }
 }
 
-export function availableModes(llm: boolean, replay: boolean): BridgeModes {
-  return { mock: true, llm, replay };
-}
-
-export type { AgentMode, HelloAckPayload };
+export type { HelloAckPayload };

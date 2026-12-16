@@ -19,8 +19,6 @@
     "test:tools": "pnpm build:libs && vitest run packages/eval/test/tools.test.ts",
     "test:watch": "vitest",
     "lint": "node scripts/check-ip.mjs && node scripts/check-arch.mjs",
-    "eval": "pnpm build:libs && tsc -b packages/eval && node packages/eval/dist/run.js",
-    "eval:report": "pnpm build:libs && tsc -b packages/eval && node packages/eval/dist/run.js --out reports/eval.md",
     "smoke": "pnpm build:libs && tsc -b packages/eval && node packages/eval/dist/smoke.js",
     "mcp:smoke": "pnpm build:libs && tsc -b packages/eval && node packages/eval/dist/smoke.js",
     "mcp": "pnpm build:libs && node apps/mcp-server/dist/cli.js",
