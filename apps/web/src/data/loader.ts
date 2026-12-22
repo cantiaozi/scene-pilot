@@ -1,17 +1,27 @@
 import {
   isFieldsFile,
   isSceneMetaFile,
+  loadGlbModel,
   loadGltfBundle,
   type FieldsFile,
   type ModelBundle,
   type SceneMetaFile,
 } from '@scenepilot/viewer';
-import { buildSyntheticBundle } from './synthetic.js';
+import {
+  SYNTHETIC_ENTITIES,
+  SYNTHETIC_FIELDS,
+  SYNTHETIC_MODEL,
+  syntheticStreamlinePositions,
+} from '@scenepilot/protocol';
+import { attachSyntheticFields } from './synthetic.js';
 
 export interface LoadedModel {
   bundle: ModelBundle;
-  source: 'synthetic' | 'gltf';
+  source: 'builtin-glb' | 'gltf';
 }
+
+/** Bundled aircraft model, served from apps/web/public/models. */
+export const DEFAULT_MODEL_URL = `${import.meta.env.BASE_URL}models/synthetic-aircraft.glb`;
 
 async function fetchJson(url: string): Promise<unknown> {
   const response = await fetch(url);
@@ -25,15 +35,28 @@ async function fetchBuffer(url: string): Promise<ArrayBuffer> {
   return response.arrayBuffer();
 }
 
+async function loadBuiltinAircraft(): Promise<ModelBundle> {
+  const bundle = await loadGlbModel({
+    glb: await fetchBuffer(DEFAULT_MODEL_URL),
+    model: { id: SYNTHETIC_MODEL.id, name: SYNTHETIC_MODEL.name },
+    entities: SYNTHETIC_ENTITIES,
+    fields: SYNTHETIC_FIELDS,
+  });
+  for (const item of bundle.entities) attachSyntheticFields(item.geometry, item.entity.id);
+  bundle.streamlines = syntheticStreamlinePositions();
+  return bundle;
+}
+
 /**
- * Default: synthetic model. Optional FR-01 path:
+ * Default: bundled synthetic-aircraft GLB loaded with GLTFLoader. Optional
+ * FR-01 path for external data:
  *   ?glb=model.glb&meta=scene.meta.json&fields=fields.json&bin=fields.bin
  */
 export async function loadModelBundle(): Promise<LoadedModel> {
   const params = new URLSearchParams(window.location.search);
   const glb = params.get('glb');
   if (!glb) {
-    return { bundle: buildSyntheticBundle(), source: 'synthetic' };
+    return { bundle: await loadBuiltinAircraft(), source: 'builtin-glb' };
   }
 
   const metaUrl = params.get('meta');

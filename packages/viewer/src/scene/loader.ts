@@ -55,6 +55,19 @@ export interface GltfBundleSource {
   model: { id: string; name: string };
 }
 
+export interface GlbModelSource {
+  glb: ArrayBuffer;
+  model: { id: string; name: string };
+  fields: FieldMeta[];
+  /**
+   * Logical parts in output order. Each part is matched to a glTF mesh by the
+   * node/mesh `extras.entityId`, node name or mesh name (against `id`, then
+   * `name`). Names, types and bounds come from these templates; geometry,
+   * normals, face ranges and model counts come from the GLB.
+   */
+  entities: Entity[];
+}
+
 function readComponent(data: Float32Array, field: FieldsFileField, vertexIndex: number, component: number): number {
   const offsetBytes = field.offset + (vertexIndex * field.dimension + component) * field.stride;
   const index = offsetBytes / 4;
@@ -168,6 +181,78 @@ export async function loadGltfBundle(source: GltfBundleSource): Promise<ModelBun
   };
 
   return { model, entities, fields };
+}
+
+function declaredUpAxis(gltf: GLTF): string | null {
+  const asset = (gltf.parser.json as { asset?: { extras?: { upAxis?: unknown } } }).asset;
+  const upAxis = asset?.extras?.upAxis;
+  return typeof upAxis === 'string' ? upAxis : null;
+}
+
+/**
+ * Load a standalone binary glTF 2.0 asset (no sidecar files). Used by the
+ * built-in aircraft: the viewer stays network-free and callers pass the GLB
+ * bytes, while field attributes are attached by the app after loading.
+ */
+export async function loadGlbModel(source: GlbModelSource): Promise<ModelBundle> {
+  const gltf: GLTF = await new GLTFLoader().parseAsync(source.glb, '');
+  const upAxis = declaredUpAxis(gltf);
+  if (upAxis !== null && upAxis !== 'Z') {
+    throw new Error(`Unsupported upAxis "${upAxis}": ScenePilot requires Z-up`);
+  }
+
+  const meshes = new Map<string, THREE.Mesh>();
+  gltf.scene.traverse((object) => {
+    if (!(object instanceof THREE.Mesh)) return;
+    const entityId = (object.userData as { entityId?: unknown }).entityId;
+    if (typeof entityId === 'string') meshes.set(entityId, object);
+    if (object.name) meshes.set(object.name, object);
+  });
+
+  const entities: ModelBundle['entities'] = [];
+  let triangleCount = 0;
+  let vertexCount = 0;
+  for (const template of source.entities) {
+    const mesh = meshes.get(template.id) ?? meshes.get(template.name);
+    if (!mesh) {
+      throw new Error(`GLB model does not contain a mesh for entity "${template.id}" (${template.name})`);
+    }
+    mesh.updateWorldMatrix(true, false);
+    const geometry = mesh.geometry.clone();
+    geometry.applyMatrix4(mesh.matrixWorld);
+    if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+
+    const count = geometry.getAttribute('position').count;
+    const triangles = geometry.index ? Math.floor(geometry.index.count / 3) : Math.floor(count / 3);
+    const entity: Entity = {
+      id: template.id,
+      name: template.name,
+      type: template.type,
+      visible: template.visible,
+      bounds: {
+        min: [...template.bounds.min] as Vec3,
+        max: [...template.bounds.max] as Vec3,
+      },
+      faceRange: [triangleCount, triangleCount + triangles],
+    };
+    entities.push({ entity, geometry });
+    vertexCount += count;
+    triangleCount += triangles;
+  }
+
+  const model: ModelMeta = {
+    id: source.model.id,
+    name: source.model.name,
+    unit: 'm',
+    upAxis: 'Z',
+    bounds: unionBounds(entities.map((item) => item.entity.bounds)),
+    triangleCount,
+    vertexCount,
+  };
+
+  return { model, entities, fields: source.fields.map((field) => ({ ...field })) };
 }
 
 export function isSceneMetaFile(value: unknown): value is SceneMetaFile {

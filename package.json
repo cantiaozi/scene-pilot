@@ -14,6 +14,7 @@
     "build": "pnpm build:libs && pnpm build:web",
     "build:libs": "tsc -b packages/protocol packages/viewer apps/mcp-server",
     "build:web": "vite build --config apps/web/vite.config.ts",
+    "export:glb": "pnpm build:libs && node scripts/export-aircraft-glb.mjs",
     "typecheck": "tsc -b packages/protocol packages/viewer apps/mcp-server packages/eval && tsc -p apps/web/tsconfig.json --noEmit",
     "test": "pnpm build:libs && vitest run",
     "test:tools": "pnpm build:libs && vitest run packages/eval/test/tools.test.ts",

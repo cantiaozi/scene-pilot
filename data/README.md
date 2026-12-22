@@ -1,6 +1,6 @@
 # 数据目录
 
-ScenePilot 默认不需要任何下载数据：内置算例由 `apps/web/src/data/synthetic.ts` 程序化生成，场值来自 `packages/protocol/src/demo/synthetic.ts`。
+ScenePilot 默认不需要任何外部下载数据：内置合成飞机的几何以 GLB 资产 `apps/web/public/models/synthetic-aircraft.glb` 入库，由 `GLTFLoader` 加载（可用 `pnpm export:glb` 从 `scripts/export-aircraft-glb.mjs` 重新生成）；解析场函数来自 `packages/protocol/src/demo/synthetic.ts`，在模型加载后按顶点位置写入场属性。
 
 如需加载真实公开算例，把转换后的文件放在这里（仓库不入库大文件），并使用：
 

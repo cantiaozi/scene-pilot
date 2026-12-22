@@ -11,8 +11,10 @@ export type {
 } from './types.js';
 export {
   loadGltfBundle,
+  loadGlbModel,
   isSceneMetaFile,
   isFieldsFile,
+  type GlbModelSource,
   type GltfBundleSource,
   type SceneMetaFile,
   type SceneMetaNode,

@@ -4,7 +4,7 @@
 
 ![ScenePilot UI](screenshots/ui.png)
 
-ScenePilot 把 three.js 渲染能力拆成 **12 个模型可调用的 MCP 工具**，让 LLM 通过真实场景状态完成 CFD/CAE 后处理；内置对话 Agent 另带一个 **browser-scoped computer-use** 工具（截图 + 鼠标/键盘/滚动/拖拽），用于界面问答和长尾 UI 操作。项目完全从零实现，默认使用程序化合成数据，`pnpm dev` 一条命令启动；对话任务由 DeepSeek 驱动，需要在 `.env` 配置 `DEEPSEEK_API_KEY`。
+ScenePilot 把 three.js 渲染能力拆成 **12 个模型可调用的 MCP 工具**，让 LLM 通过真实场景状态完成 CFD/CAE 后处理；内置对话 Agent 另带一个 **browser-scoped computer-use** 工具（截图 + 鼠标/键盘/滚动/拖拽），用于界面问答和长尾 UI 操作。项目完全从零实现，默认使用内置合成飞机 GLB 模型与解析场数据，`pnpm dev` 一条命令启动；对话任务由 DeepSeek 驱动，需要在 `.env` 配置 `DEEPSEEK_API_KEY`。
 
 当前版本：**v0.2（P0 MVP）**。
 
@@ -234,6 +234,7 @@ validate → preflight(BRIDGE_UNAVAILABLE 立即返回)
 | --- | --- |
 | `pnpm dev` | 一条命令启动全部（Vite + Bridge + Agent + watch），并打开浏览器 |
 | `pnpm build` | 构建库与 Web 静态产物 |
+| `pnpm export:glb` | 重新导出内置合成飞机 GLB（`apps/web/public/models/synthetic-aircraft.glb`） |
 | `pnpm typecheck` | 全仓 TypeScript 检查 |
 | `pnpm lint` | IP 合规 + 架构依赖检查 |
 | `pnpm test` | Vitest 单元/集成测试（protocol、store、Bridge、Agent、MCP、12 工具契约） |
@@ -320,7 +321,7 @@ Claude Desktop / Cursor 配置示例（Windows 路径）：
 
 ## 数据与真实模型
 
-默认 **Synthetic 数据路径**（ADR-06）：程序化生成机身/机翼/尾翼几何 + 解析场函数，零下载、确定性、CI 友好。字段值来自 `packages/protocol/src/demo/synthetic.ts`，浏览器几何在 `apps/web/src/data/synthetic.ts` 生成。
+默认 **Synthetic 数据路径**（ADR-06）：内置飞机是标准 glTF 2.0 二进制模型 `apps/web/public/models/synthetic-aircraft.glb`，随 Web 静态资源发布，浏览器通过 `GLTFLoader`（`packages/viewer/src/scene/loader.ts` 的 `loadGlbModel`）加载。机身/机翼/尾翼几何仍由 `scripts/export-aircraft-glb.mjs` 离线程序化生成，可用 `pnpm export:glb` 重复导出；GLB 节点 extras 内嵌实体元数据，`asset.extras` 声明 `unit: m` / `upAxis: Z`。解析场函数来自 `packages/protocol/src/demo/synthetic.ts`，加载后在 `apps/web/src/data/synthetic.ts` 按顶点位置写入场属性，零外部下载、确定性、CI 友好。
 
 可选 **真实 glTF 路径**：把公开算例转换为标准 glTF 2.0 + sidecar 文件后，用 URL 参数加载：
 
@@ -373,6 +374,7 @@ P0 明确做了取舍，避免把“未实现”伪装成“已完成”：
 scene-pilot/
 ├── apps/
 │   ├── web/                 # 画布 + 场景树 + 对话 + 轨迹 + WS 客户端
+│   │   └── public/models/   # 随静态资源发布的内置飞机 GLB
 │   └── mcp-server/          # 12 工具 + WS Bridge + Agent loop + DeepSeek
 ├── packages/
 │   ├── protocol/            # 零依赖契约：State / Command / reducer / schema / errors
@@ -380,6 +382,7 @@ scene-pilot/
 │   └── eval/                # 工具契约测试 + SimulatedBridge + 冒烟/浏览器检查
 ├── scripts/
 │   ├── dev.mjs              # 一键开发启动器
+│   ├── export-aircraft-glb.mjs # 内置飞机 GLB 导出脚本
 │   ├── check-ip.mjs
 │   └── check-arch.mjs
 ├── screenshots/             # README / 演示截图
