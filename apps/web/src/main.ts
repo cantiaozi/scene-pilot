@@ -11,6 +11,7 @@ import {
   Viewer,
   type ModelBundle,
   type PngCapture,
+  type RendererBackend,
   type ViewerStats,
 } from '@scenepilot/viewer';
 import { BridgeClient, BridgeToolError, resolveBridgeUrl, type BridgeStatus } from './bridge/client.js';
@@ -44,6 +45,7 @@ declare global {
       capture: (options?: { width?: number; height?: number; views?: CameraPreset[] }) => Promise<PngCapture>;
       screenshot: () => Promise<void>;
       state: () => SceneState;
+      backend: RendererBackend | null;
     };
   }
 }
@@ -90,7 +92,9 @@ async function boot(): Promise<void> {
   let store: SceneStore | null = null;
   let sceneTree: SceneTree | null = null;
 
+  const requestedBackend = new URLSearchParams(window.location.search).get('backend');
   const viewer = new Viewer({
+    forceBackend: requestedBackend === 'webgl' ? 'webgl' : 'auto',
     onStats: (stats) => updateStats(stats),
     onCameraChange: (pose) => {
       if (!store) return;
@@ -114,7 +118,7 @@ async function boot(): Promise<void> {
   try {
     const loaded = await loadModelBundle();
     bundle = loaded.bundle;
-    refs.loadingText.textContent = '正在初始化 WebGL 渲染器…';
+    refs.loadingText.textContent = '正在初始化渲染器（WebGPU 优先）…';
     await viewer.mount(refs.canvasHost, bundle);
   } catch (error) {
     refs.loading.classList.add('error');
@@ -137,7 +141,9 @@ async function boot(): Promise<void> {
 
   const modelChipText = document.getElementById('model-chip-text');
   if (modelChipText) {
-    modelChipText.textContent = `${bundle.model.name} · ${formatNumber(bundle.model.triangleCount)} 面 · Z-up / m`;
+    const backend = viewer.getBackend();
+    const backendLabel = backend === 'webgpu' ? 'WebGPU' : backend === 'webgl' ? 'WebGL2 回退' : '—';
+    modelChipText.textContent = `${bundle.model.name} · ${formatNumber(bundle.model.triangleCount)} 面 · Z-up / m · ${backendLabel}`;
   }
 
   const trace = new TracePanel(refs.traceHost);
@@ -211,7 +217,7 @@ async function boot(): Promise<void> {
     const current = sceneStore.getState();
     const field = current.display.field;
     if (field?.visible) {
-      const probe = viewer.probe(pick.entityId, field.name, {
+      const probe = await viewer.probe(pick.entityId, field.name, {
         x: pick.screenPoint[0],
         y: pick.screenPoint[1],
       });
@@ -377,6 +383,7 @@ async function boot(): Promise<void> {
     capture: (options) => viewer.capturePng(options ?? { width: 1280, height: 960 }),
     screenshot: screenshotDownload,
     state: () => sceneStore.getState(),
+    backend: viewer.getBackend(),
   };
 
   await nextFrames(2);

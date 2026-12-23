@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   boundsCenter,
@@ -18,11 +18,12 @@ import { createBackgroundTexture } from './render/background.js';
 import { createColormapTexture, updateColormapTexture } from './render/colormap.js';
 import {
   createFieldMaterial,
+  disposeFieldMaterial,
   type FieldMaterialHandle,
 } from './render/fieldMaterial.js';
 import { nextFrame } from './render/frame.js';
 import { PickPass } from './render/pickPass.js';
-import { createStreamlines, disposeStreamlines, setStreamlineResolution, type StreamlineHandle } from './render/streamlines.js';
+import { createStreamlines, disposeStreamlines, type StreamlineHandle } from './render/streamlines.js';
 import { EntityIndex, applyEntityFaceRanges } from './scene/entityIndex.js';
 import { PartHighlight } from './scene/partHighlight.js';
 import { canvasToPngBase64, composeTiles, type TileInput } from './capture/compose.js';
@@ -31,6 +32,7 @@ import type {
   CaptureResult,
   ModelBundle,
   PngCapture,
+  RendererBackend,
   ScreenPoint,
   ViewerOptions,
   ViewerStats,
@@ -77,7 +79,8 @@ interface CameraAnimation {
 export class Viewer {
   private readonly options: ViewerOptions;
   private container: HTMLElement | null = null;
-  private renderer: THREE.WebGLRenderer | null = null;
+  private renderer: THREE.WebGPURenderer | null = null;
+  private backend: RendererBackend | null = null;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
   private controls: OrbitControls | null = null;
@@ -96,6 +99,8 @@ export class Viewer {
   private pickPass: PickPass | null = null;
   private slicePlane: THREE.Plane | null = null;
   private sliceHelper: THREE.Group | null = null;
+  /** WebGPU performs local clipping through scene-graph ClippingGroup nodes. */
+  private clipGroup: THREE.ClippingGroup | null = null;
   private probeGroup: THREE.Group | null = null;
   private probeMeshes = new Map<string, THREE.Mesh>();
   private probeGeometry: THREE.SphereGeometry | null = null;
@@ -133,20 +138,37 @@ export class Viewer {
 
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
-    const renderer = new THREE.WebGLRenderer({
+    const renderer = new THREE.WebGPURenderer({
       antialias: true,
       alpha: false,
       powerPreference: 'high-performance',
+      forceWebGL: this.options.forceBackend === 'webgl',
     });
     renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
     renderer.setSize(width, height, false);
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    // Tone mapping is applied by SurfaceNodeMaterial (fieldMaterial.ts) so
+    // unlit overlays, the background and the LUT keep their original colors.
+    renderer.toneMapping = THREE.NoToneMapping;
     renderer.toneMappingExposure = 1.04;
-    renderer.localClippingEnabled = true;
     renderer.domElement.className = 'scene-canvas';
     container.appendChild(renderer.domElement);
     this.renderer = renderer;
+
+    try {
+      await renderer.init();
+    } catch (error) {
+      this.dispose();
+      throw new Error(
+        `无法初始化渲染器（WebGPU 与 WebGL2 均不可用）：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    const activeBackend = renderer.backend as unknown as { isWebGPUBackend?: boolean };
+    this.backend = activeBackend.isWebGPUBackend === true ? 'webgpu' : 'webgl';
+    renderer.domElement.dataset.backend = this.backend;
+    if (this.backend === 'webgl') {
+      console.warn('[ScenePilot] WebGPU 不可用，已回退到 WebGL2 后端。');
+    }
 
     const radius = Math.max(0.5, boundsRadius(bundle.model.bounds));
     // Allow computer-use / manual zoom-out far enough to shrink the model to a
@@ -165,22 +187,28 @@ export class Viewer {
       this.fieldMeta.set(field.name, field);
     });
 
-    const fieldHandle = createFieldMaterial(fieldCount);
+    const colormapTexture = createColormapTexture('turbo');
+    this.colormapTexture = colormapTexture;
+    const fieldHandle = createFieldMaterial(fieldCount, colormapTexture);
     this.fieldHandle = fieldHandle;
-    this.colormapTexture = createColormapTexture('turbo');
-    fieldHandle.uniforms.uLut.value = this.colormapTexture;
+
+    const clipGroup = new THREE.ClippingGroup();
+    clipGroup.name = 'clippable-model';
+    clipGroup.enabled = false;
+    this.clipGroup = clipGroup;
+    this.scene.add(clipGroup);
 
     for (const item of bundle.entities) {
       const geometry = item.geometry;
       if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
       geometry.computeBoundingBox();
       geometry.computeBoundingSphere();
-      const mesh = new THREE.Mesh(geometry, fieldHandle.material);
+      const mesh = new THREE.Mesh(geometry, fieldHandle.baseMaterial);
       mesh.name = item.entity.name;
       mesh.userData.entityId = item.entity.id;
       mesh.visible = item.entity.visible;
       mesh.layers.set(0);
-      this.scene.add(mesh);
+      clipGroup.add(mesh);
       this.index.add(item.entity, mesh);
     }
     this.index.ensureAttributes(fieldCount);
@@ -213,6 +241,7 @@ export class Viewer {
 
     this.statsAt = performance.now();
     this.lastFrameAt = this.statsAt;
+    await renderer.compileAsync(this.scene, camera);
     this.animationFrame = requestAnimationFrame(this.loop);
     this.handleResize();
     await nextFrame();
@@ -262,7 +291,6 @@ export class Viewer {
     handle.object.visible = false;
     this.scene.add(handle.object);
     this.streamlines = handle;
-    this.setLineResolution();
   }
 
   private setupSliceHelper(bundle: ModelBundle): void {
@@ -314,11 +342,14 @@ export class Viewer {
   private setupPartHighlights(): void {
     if (!this.scene) return;
     this.hoverHighlight = new PartHighlight(0x0062ff, 0.24);
-    this.scene.add(this.hoverHighlight.mesh);
+    (this.clipGroup ?? this.scene).add(this.hoverHighlight.mesh);
   }
 
-  private currentClipPlanes(): THREE.Plane[] | null {
-    return this.slicePlane && this.state?.display.slice?.enabled ? [this.slicePlane] : null;
+  private syncClipping(): void {
+    if (!this.clipGroup) return;
+    const enabled = Boolean(this.slicePlane && this.state?.display.slice?.enabled);
+    this.clipGroup.enabled = enabled;
+    this.clipGroup.clippingPlanes = enabled && this.slicePlane ? [this.slicePlane] : [];
   }
 
   private setHoveredEntity(id: string | null, notify = true): void {
@@ -352,7 +383,6 @@ export class Viewer {
       this.renderNow();
       return;
     }
-    hover.setClipping(this.currentClipPlanes());
     hover.setSource(mesh);
     hover.setVisible(true);
     this.renderNow();
@@ -368,7 +398,7 @@ export class Viewer {
     const previous = this.state;
     this.state = next;
     this.applyVisibility(next);
-    this.applyDisplay(next, previous);
+    this.applyDisplay(next);
     this.applyCamera(next.camera, previous?.camera ?? prev.camera, previous === null);
     this.applySelection(next);
     this.applyProbes(next);
@@ -394,29 +424,28 @@ export class Viewer {
     }
   }
 
-  private applyDisplay(next: SceneState, previous: SceneState | null): void {
+  private applyDisplay(next: SceneState): void {
     this.setBackground(next.display.background);
     const handle = this.fieldHandle;
+    const field = next.display.field;
     if (handle && this.colormapTexture) {
-      const field = next.display.field;
-      if (!field) {
-        handle.uniforms.uFieldVisible.value = 0;
-      } else {
+      if (field) {
         const index = this.fieldOrder.get(field.name);
         handle.uniforms.uFieldIndex.value = index ?? 0;
         handle.uniforms.uComponent.value = COMPONENT_INDEX[field.component];
         handle.uniforms.uRange.value.set(field.range[0], field.range[1]);
-        handle.uniforms.uFieldVisible.value = field.visible ? 1 : 0;
         if (field.colormap !== this.currentColormap) {
           updateColormapTexture(this.colormapTexture, field.colormap);
           this.currentColormap = field.colormap;
         }
       }
+      const activeMaterial = field && field.visible ? handle.fieldMaterial : handle.baseMaterial;
+      for (const mesh of this.index.allMeshes()) {
+        if (mesh.material !== activeMaterial) mesh.material = activeMaterial;
+      }
     }
 
     const slice = next.display.slice;
-    const sliceEnabled = slice?.enabled ?? false;
-    const sliceChanged = !previous || (previous.display.slice?.enabled ?? false) !== sliceEnabled;
     if (this.slicePlane && handle) {
       if (slice) {
         const normal =
@@ -428,8 +457,7 @@ export class Viewer {
         this.slicePlane.normal.copy(normal);
         this.slicePlane.constant = -slice.position;
       }
-      handle.material.clippingPlanes = sliceEnabled ? [this.slicePlane] : null;
-      if (sliceChanged) handle.material.needsUpdate = true;
+      this.syncClipping();
     }
     if (this.sliceHelper && slice) {
       const normal =
@@ -461,10 +489,6 @@ export class Viewer {
       );
       this.sliceHelper.visible = slice.enabled;
     }
-
-    const clipPlanes = this.currentClipPlanes();
-    this.hoverHighlight?.setClipping(clipPlanes);
-    for (const highlight of this.selectedHighlights.values()) highlight.setClipping(clipPlanes);
 
     const stream = next.display.streamlines;
     this.streamlineVisible = stream.enabled;
@@ -562,11 +586,10 @@ export class Viewer {
     if (key === this.lastSelectionKey) return;
     this.lastSelectionKey = key;
     if (!this.scene) return;
-    const planes = this.currentClipPlanes();
     const selected = new Set(next.selection);
     for (const [id, highlight] of this.selectedHighlights) {
       if (!selected.has(id)) {
-        this.scene.remove(highlight.mesh);
+        highlight.mesh.removeFromParent();
         highlight.dispose();
         this.selectedHighlights.delete(id);
       }
@@ -581,10 +604,9 @@ export class Viewer {
       }
       if (!highlight) {
         highlight = new PartHighlight(0xf97316, 0.4);
-        this.scene.add(highlight.mesh);
+        (this.clipGroup ?? this.scene).add(highlight.mesh);
         this.selectedHighlights.set(id, highlight);
       }
-      highlight.setClipping(planes);
       highlight.setSource(mesh);
       highlight.setVisible(true);
     }
@@ -635,14 +657,7 @@ export class Viewer {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height, false);
-    this.setLineResolution();
   };
-
-  private setLineResolution(): void {
-    if (!this.renderer || !this.streamlines) return;
-    const size = this.renderer.getSize(new THREE.Vector2());
-    setStreamlineResolution(this.streamlines.material, size.x, size.y);
-  }
 
   private handlePointerDown = (event: PointerEvent): void => {
     if (event.button !== 0) return;
@@ -657,8 +672,9 @@ export class Viewer {
     if (distance > 5 || performance.now() - down.at > 800) return;
     const rect = this.renderer?.domElement.getBoundingClientRect();
     if (!rect) return;
-    const pick = this.pick(event.clientX - rect.left, event.clientY - rect.top);
-    this.options.onPick?.(pick);
+    void this.pick(event.clientX - rect.left, event.clientY - rect.top).then((pick) => {
+      if (!this.disposed) this.options.onPick?.(pick);
+    });
   };
 
   private handlePointerMove = (event: PointerEvent): void => {
@@ -709,11 +725,15 @@ export class Viewer {
     return null;
   }
 
-  pick(screenX: number, screenY: number): PickResult | null {
+  async pick(screenX: number, screenY: number): Promise<PickResult | null> {
     if (!this.pickPass || !this.renderer) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    const result = this.pickPass.pick({ x: screenX, y: screenY }, { width: rect.width, height: rect.height });
+    const result = await this.pickPass.pick(
+      { x: screenX, y: screenY },
+      { width: rect.width, height: rect.height },
+    );
+    if (this.disposed) return null;
     if (!result) return null;
     const entity = this.index.entityAt(result.entityIndex);
     if (!entity) return null;
@@ -730,7 +750,7 @@ export class Viewer {
     };
   }
 
-  probe(entityId: string, field: string, screenPoint?: ScreenPoint): ProbeResult | null {
+  async probe(entityId: string, field: string, screenPoint?: ScreenPoint): Promise<ProbeResult | null> {
     if (!this.state) return null;
     const mesh = this.index.meshFor(entityId);
     const fieldIndex = this.fieldOrder.get(field);
@@ -744,7 +764,8 @@ export class Viewer {
     let worldPoint: Vec3 | null = null;
 
     if (screenPoint) {
-      const picked = this.pick(screenPoint.x, screenPoint.y);
+      const picked = await this.pick(screenPoint.x, screenPoint.y);
+      if (this.disposed || !this.state) return null;
       if (picked && picked.entityId === entityId) {
         worldPoint = picked.worldPoint;
         const localFace = Math.max(0, picked.faceIndex - (this.state.entities[entityId]?.faceRange?.[0] ?? 0));
@@ -811,8 +832,6 @@ export class Viewer {
     const renderer = this.renderer;
     const camera = this.camera;
     const controls = this.controls;
-    const previousSize = renderer.getSize(new THREE.Vector2());
-    const previousPixelRatio = renderer.getPixelRatio();
     const previousAspect = camera.aspect;
     const previousPosition = camera.position.clone();
     const previousUp = camera.up.clone();
@@ -828,17 +847,10 @@ export class Viewer {
     for (const highlight of this.selectedHighlights.values()) highlight.setVisible(false);
 
     try {
-      renderer.setPixelRatio(1);
       if (!views) {
-        renderer.setSize(width, height, false);
         camera.aspect = width / height;
         camera.updateProjectionMatrix();
-        this.setLineResolutionFor(width, height);
-        renderer.render(this.scene!, camera);
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        canvas.getContext('2d')?.drawImage(renderer.domElement, 0, 0, width, height);
+        const canvas = await this.renderToCanvas(width, height);
         return { canvas, width, height };
       }
 
@@ -862,21 +874,13 @@ export class Viewer {
           camera.position.copy(controls?.target ?? new THREE.Vector3(...target.target)).add(offset);
         }
         camera.updateProjectionMatrix();
-        renderer.setSize(tileWidth, tileHeight, false);
-        this.setLineResolutionFor(tileWidth, tileHeight);
-        renderer.render(this.scene!, camera);
-        const tile = document.createElement('canvas');
-        tile.width = tileWidth;
-        tile.height = tileHeight;
-        tile.getContext('2d')?.drawImage(renderer.domElement, 0, 0, tileWidth, tileHeight);
+        const tile = await this.renderToCanvas(tileWidth, tileHeight);
         tiles.push({ canvas: tile, label: VIEW_LABELS[view] ?? view });
       }
 
       const composed = composeTiles(tiles, columns, width, height, this.state.display.background);
       return { canvas: composed, width, height };
     } finally {
-      renderer.setPixelRatio(previousPixelRatio);
-      renderer.setSize(previousSize.x, previousSize.y, false);
       camera.aspect = previousAspect;
       camera.position.copy(previousPosition);
       camera.up.copy(previousUp);
@@ -888,7 +892,6 @@ export class Viewer {
         controls.update();
       }
       this.captureActive = false;
-      this.setLineResolution();
       if (this.hoverHighlight) this.hoverHighlight.mesh.visible = hoverVisible;
       for (const [id, highlight] of this.selectedHighlights) {
         highlight.setVisible(selectedVisibility.get(id) ?? false);
@@ -897,14 +900,67 @@ export class Viewer {
     }
   }
 
+  /**
+   * Render into an offscreen output target and read it back. Copying/drawing
+   * from the presented WebGPU canvas is unreliable (the swapchain is cleared
+   * after presentation), while an output target gives deterministic pixels on
+   * both WebGPU and the WebGL2 backend.
+   */
+  private async renderToCanvas(width: number, height: number): Promise<HTMLCanvasElement> {
+    const renderer = this.renderer;
+    const scene = this.scene;
+    const camera = this.camera;
+    if (!renderer || !scene || !camera) throw new Error('Viewer not mounted');
+
+    const target = new THREE.RenderTarget(width, height, {
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      depthBuffer: true,
+      generateMipmaps: false,
+    });
+    target.texture.name = 'scenepilot-capture-target';
+    const previousOutput = renderer.getOutputRenderTarget();
+    const previousTarget = renderer.getRenderTarget();
+    try {
+      renderer.setRenderTarget(null);
+      renderer.setOutputRenderTarget(target);
+      renderer.render(scene, camera);
+      const data = await renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height);
+      const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      const rowBytes = width * 4;
+      if (bytes.length < rowBytes * height) {
+        throw new Error(`Capture readback too small: ${bytes.length} < ${rowBytes * height}`);
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('2D canvas context unavailable for capture');
+      const image = context.createImageData(width, height);
+      const backend = renderer.backend as unknown as { isWebGLBackend?: boolean };
+      if (backend.isWebGLBackend === true) {
+        for (let y = 0; y < height; y += 1) {
+          const source = (height - 1 - y) * rowBytes;
+          image.data.set(bytes.subarray(source, source + rowBytes), y * rowBytes);
+        }
+      } else {
+        image.data.set(bytes.subarray(0, rowBytes * height));
+      }
+      context.putImageData(image, 0, 0);
+      return canvas;
+    } finally {
+      renderer.setOutputRenderTarget(previousOutput);
+      renderer.setRenderTarget(previousTarget);
+      target.dispose();
+    }
+  }
+
   async capturePng(options: CaptureOptions = {}): Promise<PngCapture> {
     const result = await this.capture(options);
     return { data: canvasToPngBase64(result.canvas), width: result.width, height: result.height };
-  }
-
-  private setLineResolutionFor(width: number, height: number): void {
-    if (!this.streamlines) return;
-    setStreamlineResolution(this.streamlines.material, width, height);
   }
 
   renderNow(): void {
@@ -916,7 +972,7 @@ export class Viewer {
     const renderer = this.renderer;
     return {
       fps: Math.round(this.fps),
-      drawCalls: renderer?.info.render.calls ?? 0,
+      drawCalls: renderer?.info.render.drawCalls ?? 0,
       triangles: renderer?.info.render.triangles ?? 0,
       lines: renderer?.info.render.lines ?? 0,
       textures: renderer?.info.memory.textures ?? 0,
@@ -926,6 +982,11 @@ export class Viewer {
 
   getCanvas(): HTMLCanvasElement | null {
     return this.renderer?.domElement ?? null;
+  }
+
+  /** Active renderer backend after `mount()` resolved (`null` while unmounted). */
+  getBackend(): RendererBackend | null {
+    return this.backend;
   }
 
   getEntityFaceRanges(): Record<string, [number, number]> {
@@ -960,7 +1021,7 @@ export class Viewer {
     this.controls?.update();
     this.updateCameraAnimation(now);
     if (this.streamlines && this.streamlineVisible) {
-      this.streamlines.material.dashOffset -= delta * (0.8 + this.streamlineSpeed * 0.9);
+        this.streamlines.dashOffset.value -= delta * (0.8 + this.streamlineSpeed * 0.9);
     }
     this.renderer.render(this.scene, this.camera);
     this.frameCount += 1;
@@ -996,7 +1057,7 @@ export class Viewer {
     this.pickPass = null;
     disposeStreamlines(this.streamlines);
     this.streamlines = null;
-    this.fieldHandle?.material.dispose();
+    disposeFieldMaterial(this.fieldHandle);
     this.fieldHandle = null;
     this.colormapTexture?.dispose();
     this.colormapTexture = null;
@@ -1005,9 +1066,9 @@ export class Viewer {
     this.backgroundTexture = null;
     this.backgroundKey = null;
     if (this.scene) {
-      if (this.hoverHighlight) this.scene.remove(this.hoverHighlight.mesh);
+      if (this.hoverHighlight) this.hoverHighlight.mesh.removeFromParent();
       for (const highlight of this.selectedHighlights.values()) {
-        this.scene.remove(highlight.mesh);
+        highlight.mesh.removeFromParent();
       }
     }
     this.hoverHighlight?.dispose();
@@ -1037,11 +1098,14 @@ export class Viewer {
     this.scene?.clear();
     this.scene = null;
     if (this.renderer) {
-      this.renderer.dispose();
-      this.renderer.forceContextLoss();
-      this.renderer.domElement.remove();
+      const renderer = this.renderer;
+      renderer.domElement.remove();
+      // dispose() awaits a pending init(); swallow the rejection when init()
+      // failed (WebGPU and WebGL2 both unavailable) so mounting stays handled.
+      void renderer.dispose().catch(() => undefined);
     }
     this.renderer = null;
+    this.backend = null;
     this.camera = null;
     this.container = null;
     this.state = null;
@@ -1049,6 +1113,7 @@ export class Viewer {
     this.fieldMeta.clear();
     this.probeGroup = null;
     this.sliceHelper = null;
+    this.clipGroup = null;
     this.lastSelectionKey = '';
     this.lastProbeKey = '';
   }

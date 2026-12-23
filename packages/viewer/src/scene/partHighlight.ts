@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 
 /**
  * Part/entity-level highlight overlay. It reuses the source geometry and draws
@@ -10,7 +10,6 @@ export class PartHighlight {
   readonly mesh: THREE.Mesh;
   private readonly material: THREE.MeshBasicMaterial;
   private readonly placeholder = new THREE.BufferGeometry();
-  private clippingApplied: boolean | null = null;
 
   constructor(color: number, opacity: number) {
     this.material = new THREE.MeshBasicMaterial({
@@ -49,16 +48,6 @@ export class PartHighlight {
 
   setVisible(visible: boolean): void {
     this.mesh.visible = visible;
-  }
-
-  setClipping(planes: THREE.Plane[] | null): void {
-    if (this.clippingApplied === (planes !== null)) {
-      this.material.clippingPlanes = planes;
-      return;
-    }
-    this.material.clippingPlanes = planes;
-    this.material.needsUpdate = true;
-    this.clippingApplied = planes !== null;
   }
 
   dispose(): void {

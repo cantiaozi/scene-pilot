@@ -117,6 +117,32 @@ for (const file of webFiles) {
 }
 passes.push('three.js mutation confined to viewer/data: PASS');
 
+// WebGPU-first rendering: WebGPURenderer chooses WebGPU and falls back to its
+// WebGL2 backend internally. Application code must not reintroduce the legacy
+// WebGLRenderer/GLSL pipeline, and must import the unified three/webgpu build.
+const forbiddenRendering = [
+  [/\bWebGLRenderer\b/, 'use WebGPURenderer (automatic WebGPU → WebGL2 fallback)'],
+  [/\bWebGLRenderTarget\b/, 'use RenderTarget from three/webgpu'],
+  [/\bShaderMaterial\b/, 'use TSL NodeMaterial'],
+  [/\bonBeforeCompile\b/, 'use TSL NodeMaterial'],
+  [/\bgl_FragColor\b/, 'use TSL NodeMaterial'],
+];
+let renderingFilesChecked = 0;
+for (const file of [...webFiles, ...walk(join(root, 'packages/viewer/src'))]) {
+  const rel = relative(root, file).replaceAll('\\', '/');
+  const source = readFileSync(file, 'utf8');
+  renderingFilesChecked += 1;
+  for (const [pattern, hint] of forbiddenRendering) {
+    if (pattern.test(source)) {
+      failures.push(`${rel} still uses "${pattern.source}" (${hint})`);
+    }
+  }
+  if (/from\s+['"]three['"]/.test(source)) {
+    failures.push(`${rel} imports the classic "three" entry (use "three/webgpu")`);
+  }
+}
+passes.push(`WebGPU-only materials/renderer imports: ${renderingFilesChecked} files checked`);
+
 const namesSource = readFileSync(join(root, 'packages/protocol/src/tools/names.ts'), 'utf8');
 const namesBlock = namesSource.match(/export const TOOL_NAMES = \[([\s\S]*?)\] as const;/);
 const names = namesBlock ? [...namesBlock[1].matchAll(/'([^']+)'/g)].map((match) => match[1]) : [];

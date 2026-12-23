@@ -4,7 +4,7 @@
 
 ![ScenePilot UI](screenshots/ui.png)
 
-ScenePilot 把 three.js 渲染能力拆成 **12 个模型可调用的 MCP 工具**，让 LLM 通过真实场景状态完成 CFD/CAE 后处理；内置对话 Agent 另带一个 **browser-scoped computer-use** 工具（截图 + 鼠标/键盘/滚动/拖拽），用于界面问答和长尾 UI 操作。项目完全从零实现，默认使用内置合成飞机 GLB 模型与解析场数据，`pnpm dev` 一条命令启动；对话任务由 DeepSeek 驱动，需要在 `.env` 配置 `DEEPSEEK_API_KEY`。
+ScenePilot 把 three.js 渲染能力拆成 **12 个模型可调用的 MCP 工具**，让 LLM 通过真实场景状态完成 CFD/CAE 后处理；内置对话 Agent 另带一个 **browser-scoped computer-use** 工具（截图 + 鼠标/键盘/滚动/拖拽），用于界面问答和长尾 UI 操作。项目完全从零实现，渲染层基于 `WebGPURenderer` + TSL（优先 WebGPU，不支持时自动回退 WebGL2），默认使用内置合成飞机 GLB 模型与解析场数据，`pnpm dev` 一条命令启动；对话任务由 DeepSeek 驱动，需要在 `.env` 配置 `DEEPSEEK_API_KEY`。
 
 当前版本：**v0.2（P0 MVP）**。
 
@@ -56,7 +56,7 @@ CFD 后处理是典型的“操作密集、路径固定、重复度高”的工�
 
 ## 快速开始
 
-环境要求：**Node.js ≥ 20**、**pnpm ≥ 9**、桌面 Chrome/Edge。
+环境要求：**Node.js ≥ 20**、**pnpm ≥ 9**、支持 WebGPU 的桌面 Chrome/Edge（浏览器/设备不支持 WebGPU 时会自动回退到 WebGL2）。
 
 ```bash
 pnpm install
@@ -209,6 +209,8 @@ apps/web ── scene store ── viewer (three.js)
 - `mcp-server` 不 import three / viewer，只认 Bridge 协议；
 - Web 只通过 WebSocket Bridge 与 server 通信。
 
+**渲染后端（WebGPU 优先）**：viewer 使用 `three/webgpu` 的 `WebGPURenderer` + TSL NodeMaterial。启动时 `await renderer.init()` 优先创建 WebGPU 后端；WebGPU 不可用或初始化失败时，three 自动回退到 WebGL2 后端，两条路径共用同一套 TSL 与场景代码，不切回旧的 `WebGLRenderer`/GLSL。实际后端可通过 `viewer.getBackend()` / `window.__scenepilot.backend` 查询，并显示在顶部模型标签中；WebGPU 与 WebGL2 都不可用时加载页会显示明确错误。诊断或验收时可使用 URL 参数 `?backend=webgl` 强制走 WebGL2 回退路径（默认始终 `auto`）。
+
 **一次工具调用的 7 步管线**：
 
 ```text
@@ -251,7 +253,7 @@ validate → preflight(BRIDGE_UNAVAILABLE 立即返回)
 
 `pnpm e2e` 使用 `playwright-core` 连接系统 Chrome（不下载浏览器），验证：
 
-- WebGL canvas 非空，`viewer.capture` 返回合法 PNG；
+- WebGPU/WebGL2 canvas 非空，`viewer.capture` 返回合法 PNG；脚本会报告实际渲染后端（默认优先 WebGPU；可用 `SCENEPILOT_FORCE_BACKEND=webgl pnpm e2e` 强制验收回退路径）；
 - GPU 拾取命中实体，hover 高亮解析到实体，点击画布选中实体；
 - 场景树/相机预设按钮驱动 store 与 viewer；
 - 真实 WebSocket Bridge 连接与状态展示；
@@ -269,7 +271,7 @@ pnpm e2e
 
 该脚本只验证浏览器侧确定性能力；依赖真实 DeepSeek 的对话任务由手动模型评测覆盖。
 
-> 截图由 headless Chrome + SwiftShader 渲染，顶部 FPS 数值不代表真实 GPU 性能。
+> 无头环境可能使用 SwiftShader 或回退到 WebGL2，顶部 FPS 数值不代表真实 GPU 性能。
 
 ## 交互高亮
 
@@ -348,8 +350,8 @@ P0 明确做了取舍，避免把“未实现”伪装成“已完成”：
 
 - **自检**：截图会回灌给多模态 `deepseek-flash`，模型可以看图核对；同时保留**确定性状态断言**（字段/范围/剖切/流线/显隐是否真的生效）作为硬校验。视觉判断不可单测、也可能误判，因此只作为补充纠错，不替代断言。
 - **面级 Top-N**：12 工具契约里的 `probe_query` 是实体级探针；“找出压力最大的 5 个面”需要额外的面级查询工具，未在 P0 内，Agent 会请求澄清。
-- **拾取**：GPU ID pass 负责实体级拾取（离屏 ID RT + readPixels），命中后只对命中的 mesh 做一次局部 raycast 得到面号与世界坐标；没有对整个场景做 raycast。
-- **截图**：通过临时调整 renderer 尺寸 + `drawImage` 输出，避免 `preserveDrawingBuffer` 的性能代价，支持 2K 导出；未使用离屏 RT 回读。
+- **拾取**：GPU ID pass 负责实体级拾取（TSL ID 材质 + 离屏 RenderTarget + 异步回读），命中后只对命中的 mesh 做一次局部 raycast 得到面号与世界坐标；没有对整个场景做 raycast。`Viewer.pick()` / `Viewer.probe()` 因此是异步 API。
+- **截图**：渲染到离屏 output RenderTarget 并异步回读为 2D canvas（不依赖 WebGPU canvas 的 `drawImage` 保留行为），支持 2K 导出与三视图合成。
 - **多视图**：竖版 tile 会额外拉远相机避免水平裁切，构图不是严格的正交三视图。
 - **computer-use**：browser-scoped，动作经 Bridge WebSocket 在页面内执行（DOM 事件 / 指针拖拽 / html2canvas 截图），不需要浏览器扩展、CDP 远程调试端口或专用窗口，普通标签页即可使用；不是 OS 级桌面控制。外部 MCP 客户端不暴露 `computer_use`。当前没有逐动作人工确认/控件白名单，真实 DeepSeek 仍可能误点坐标或漏看隐藏状态；生产使用前应补安全确认。
 - **P1 未做**：等值线、时间帧、LoD、标注、视图存 URL、撤销工具；未做多模型适配层（按要求只接 DeepSeek）。
@@ -397,7 +399,7 @@ scene-pilot/
 
 ## 技术栈
 
-- **three.js 0.187**：场云图（`onBeforeCompile` + 256×1 LUT）、GPU ID pass、clipping plane、Line2 流线、按需分辨率截图。
+- **three.js 0.187（WebGPU 优先）**：`WebGPURenderer` + TSL NodeMaterial 场云图（256×1 LUT）、GPU ID pass、`ClippingGroup` 剖切、`Line2NodeMaterial` 流线、离屏 output target 截图；WebGPU 不可用时自动回退到 WebGL2 后端。
 - **TypeScript 5.9**：全仓 strict，`protocol` / `viewer` / `mcp-server` 为 composite 项目引用。
 - **Vite 8 + 原生 DOM/CSS**：无前端框架，降低评审阅读成本。
 - **MCP TypeScript SDK 1.32**：stdio transport。

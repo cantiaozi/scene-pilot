@@ -19,6 +19,9 @@ const tsJsExtensionPlugin = {
 
 export default defineConfig({
   plugins: [tsJsExtensionPlugin],
+  resolve: {
+    alias: [{ find: /^three$/, replacement: 'three/webgpu' }],
+  },
   test: {
     include: ['packages/*/test/**/*.test.ts', 'apps/*/test/**/*.test.ts'],
     environment: 'node',

@@ -134,7 +134,7 @@ export function createSceneOps(context: SceneOpContext) {
       case '__pick': {
         const x = numberOr(args.x, -1);
         const y = numberOr(args.y, -1);
-        return { pick: viewer.pick(x, y) };
+        return { pick: await viewer.pick(x, y) };
       }
 
       case 'scene_describe': {
@@ -256,7 +256,7 @@ export function createSceneOps(context: SceneOpContext) {
         const screenPoint = Array.isArray(args.screenPoint) && args.screenPoint.length === 2
           ? { x: numberOr(args.screenPoint[0], 0), y: numberOr(args.screenPoint[1], 0) }
           : undefined;
-        const probe = viewer.probe(entityId, field, screenPoint);
+        const probe = await viewer.probe(entityId, field, screenPoint);
         if (!probe) {
           throw new ToolFailure(
             'NOT_FOUND',

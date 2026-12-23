@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import type { Entity } from '@scenepilot/protocol';
 
 /** entityId <-> mesh <-> compact index mapping (index is what the ID pass writes). */

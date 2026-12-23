@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import type { ColormapName } from '@scenepilot/protocol';
 
 type Rgb = [number, number, number];
@@ -79,9 +79,10 @@ function buildLutData(name: ColormapName): Uint8Array {
 
 export function createColormapTexture(name: ColormapName = 'turbo'): THREE.DataTexture {
   const texture = new THREE.DataTexture(buildLutData(name), LUT_SIZE, 1, THREE.RGBAFormat);
-  // LUT entries are display-referred sRGB values; the shader writes them out directly,
-  // so the texture must not be converted to linear on sampling.
-  texture.colorSpace = THREE.NoColorSpace;
+  // LUT entries are authored in sRGB. The TSL field material samples this
+  // texture in linear working space and the renderer converts the result back
+  // to sRGB on output, so the displayed swatches match the palette above.
+  texture.colorSpace = THREE.SRGBColorSpace;
   texture.minFilter = THREE.LinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.wrapS = THREE.ClampToEdgeWrapping;

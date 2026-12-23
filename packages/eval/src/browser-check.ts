@@ -10,6 +10,7 @@ const reportsDir = join(projectRoot, 'reports');
 
 interface DebugApi {
   ready: boolean;
+  backend: 'webgpu' | 'webgl' | null;
   bridge: { getStatus(): string } | null;
   capture(options?: { width?: number; height?: number; views?: string[] }): Promise<{
     data: string;
@@ -23,11 +24,12 @@ interface DebugApi {
     pick(
       x: number,
       y: number,
-    ): {
+    ): Promise<{
       entityId: string;
       faceIndex: number;
       worldPoint: [number, number, number];
-    } | null;
+    } | null>;
+    getBackend(): 'webgpu' | 'webgl' | null;
     getCanvas(): HTMLCanvasElement | null;
     getHoveredEntityId(): string | null;
   };
@@ -46,6 +48,14 @@ function readDevInfo(): { url: string; token: string } {
   }
   const info = JSON.parse(readFileSync(file, 'utf8')) as { url: string; token: string };
   return info;
+}
+
+function withRequestedBackend(url: string): string {
+  const forced = process.env.SCENEPILOT_FORCE_BACKEND;
+  if (!forced) return url;
+  const parsed = new URL(url);
+  parsed.searchParams.set('backend', forced);
+  return parsed.toString();
 }
 
 async function getState(page: Page): Promise<SceneState> {
@@ -89,7 +99,12 @@ async function main(): Promise<void> {
     browser = await chromium.launch({
       headless: true,
       executablePath: existsSync(executablePath) ? executablePath : undefined,
-      args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--hide-scrollbars'],
+      args: [
+        '--enable-unsafe-webgpu',
+        '--use-angle=swiftshader',
+        '--enable-unsafe-swiftshader',
+        '--hide-scrollbars',
+      ],
     });
     ownsBrowser = true;
   }
@@ -109,7 +124,7 @@ async function main(): Promise<void> {
 
   try {
     console.log(`[e2e] opening ${dev.url.replace(/token=[^&]+/, 'token=***')}`);
-    await page.goto(dev.url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+    await page.goto(withRequestedBackend(dev.url), { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await page.waitForFunction(
       () => Boolean((window as unknown as { __scenepilot?: DebugApi }).__scenepilot?.ready),
       null,
@@ -131,6 +146,18 @@ async function main(): Promise<void> {
     if (Object.keys(initial.fields).length !== 3) {
       throw new Error(`expected 3 fields, got ${Object.keys(initial.fields).length}`);
     }
+    const backend = await page.evaluate(() => {
+      const current = (window as unknown as { __scenepilot?: DebugApi }).__scenepilot;
+      return current?.backend ?? current?.viewer.getBackend() ?? null;
+    });
+    const forcedBackend = process.env.SCENEPILOT_FORCE_BACKEND;
+    if (backend !== 'webgpu' && backend !== 'webgl') {
+      throw new Error(`unexpected renderer backend: ${String(backend)}`);
+    }
+    if (forcedBackend === 'webgl' && backend !== 'webgl') {
+      throw new Error(`expected WebGL2 fallback, got ${backend}`);
+    }
+    console.log(`[e2e] renderer backend: ${backend === 'webgpu' ? 'WebGPU' : 'WebGL2 fallback'}`);
     const canvasInfo = await page.evaluate(() => {
       const canvas = document.querySelector('canvas');
       return canvas ? { width: canvas.width, height: canvas.height } : null;
@@ -147,7 +174,7 @@ async function main(): Promise<void> {
     writeFileSync(join(reportsDir, 'browser-capture.png'), captureBuffer);
     await page.screenshot({ path: join(reportsDir, 'browser-initial.png'), fullPage: false });
 
-    const pickProbe = await page.evaluate(() => {
+    const pickProbe = await page.evaluate(async () => {
       const current = (window as unknown as { __scenepilot?: DebugApi }).__scenepilot;
       if (!current) throw new Error('missing debug api');
       // A point on the left wing surface (part-level pick test).
@@ -155,7 +182,7 @@ async function main(): Promise<void> {
       const canvas = current.viewer.getCanvas();
       if (!canvas) throw new Error('missing canvas');
       const rect = canvas.getBoundingClientRect();
-      const pick = current.viewer.pick(projected.x, projected.y);
+      const pick = await current.viewer.pick(projected.x, projected.y);
       return { projected, rect: { left: rect.left, top: rect.top }, pick };
     });
     if (!pickProbe.pick) throw new Error('GPU pick returned null on the left wing');
@@ -181,6 +208,19 @@ async function main(): Promise<void> {
       pickProbe.rect.left + pickProbe.projected.x,
       pickProbe.rect.top + pickProbe.projected.y,
     );
+    // Picking is an async GPU readback on WebGPURenderer and can take longer
+    // than a frame on the software WebGL2 fallback; wait for the selection.
+    await page
+      .waitForFunction(
+        () => {
+          const current = (window as unknown as { __scenepilot?: DebugApi }).__scenepilot;
+          const selection = current?.state().selection ?? [];
+          return selection.length === 1 && selection[0] === 'e_wing_left';
+        },
+        null,
+        { timeout: 10_000 },
+      )
+      .catch(() => undefined);
     await sleep(350);
     const selectedState = await getState(page);
     if (selectedState.selection.length !== 1 || selectedState.selection[0] !== 'e_wing_left') {

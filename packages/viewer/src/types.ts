@@ -1,4 +1,4 @@
-import type { BufferGeometry } from 'three';
+import type { BufferGeometry } from 'three/webgpu';
 import type { CameraPreset, Entity, FieldMeta, ModelMeta, PickResult } from '@scenepilot/protocol';
 
 export interface EntityMesh {
@@ -24,8 +24,15 @@ export interface ViewerStats {
   geometries: number;
 }
 
+export type RendererBackend = 'webgpu' | 'webgl';
+
 export interface ViewerOptions {
   background?: string;
+  /**
+   * Renderer preference. `auto` (default) prefers WebGPU and falls back to the
+   * WebGL2 backend automatically. `webgl` forces the fallback, for QA/tests.
+   */
+  forceBackend?: 'auto' | 'webgl';
   onStats?: (stats: ViewerStats) => void;
   onCameraChange?: (pose: { position: [number, number, number]; target: [number, number, number]; up: [number, number, number] }) => void;
   onPick?: (pick: PickResult | null) => void;

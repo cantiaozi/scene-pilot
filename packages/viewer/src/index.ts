@@ -5,6 +5,7 @@ export type {
   EntityMesh,
   ModelBundle,
   PngCapture,
+  RendererBackend,
   ScreenPoint,
   ViewerOptions,
   ViewerStats,
